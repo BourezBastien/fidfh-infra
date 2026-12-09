@@ -1,0 +1,7 @@
+name: 'FIDFH SSO'
+type: module
+description: 'Connexion obligatoire par Keycloak (OpenID Connect) : tout visiteur anonyme est renvoyé vers le fournisseur ; plus aucun formulaire local de connexion, d''inscription ou de réinitialisation.'
+package: 'FIDFH'
+core_version_requirement: ^11
+dependencies:
+  - 'openid_connect:openid_connect'

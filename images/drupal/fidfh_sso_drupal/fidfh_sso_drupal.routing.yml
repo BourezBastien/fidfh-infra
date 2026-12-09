@@ -1,0 +1,9 @@
+# Route du point de santé. Accessible à tous, comme une ressource : le module
+# la dispense de connexion obligatoire (RedirectionAnonyme).
+fidfh_sso_drupal.sante:
+  path: '/fidfh-sante'
+  defaults:
+    _controller: '\Drupal\fidfh_sso_drupal\Controller\Sante::page'
+    _title: 'Santé'
+  requirements:
+    _access: 'TRUE'

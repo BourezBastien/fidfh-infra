@@ -1,0 +1,197 @@
+<?php
+
+/**
+ * @file
+ * Contrôle à la construction de l'image : le module fidfh_sso_drupal doit
+ * charger, et ce dont il dépend dans openid_connect et le cœur doit exister.
+ *
+ * Lancé par le Containerfile (étape « runtime »), après la copie du module.
+ * Une classe qui ne charge pas, une méthode ou un service disparu, un chemin de
+ * route déplacé : la construction s'arrête ici. Sans cela, l'échec ne
+ * paraîtrait qu'à la première requête d'un visiteur.
+ *
+ *   php /usr/local/lib/fidfh/check-oidc-api.php
+ */
+
+declare(strict_types=1);
+
+use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\Session\AccountProxyInterface;
+use Drupal\fidfh_sso_drupal\Controller\Sante;
+use Drupal\fidfh_sso_drupal\EventSubscriber\RedirectionAnonyme;
+use Drupal\openid_connect\OpenIDConnectClaims;
+use Drupal\openid_connect\OpenIDConnectClientEntityInterface;
+use Drupal\openid_connect\OpenIDConnectSessionInterface;
+use Drupal\openid_connect\Plugin\OpenIDConnectClientInterface;
+use Symfony\Component\Yaml\Yaml;
+
+const RACINE = '/opt/drupal';
+const MODULE = RACINE . '/web/modules/custom/fidfh_sso_drupal';
+
+$chargeur = require RACINE . '/vendor/autoload.php';
+// Le module est hors Composer (web/modules/custom) : comme Drupal le fait à
+// l'exécution, son espace de noms est ajouté à la main au chargeur.
+$chargeur->addPsr4('Drupal\\fidfh_sso_drupal\\', MODULE . '/src');
+
+$erreurs = [];
+
+// --- 1. Les classes et interfaces employées, chargées une à une ---------------
+foreach ([
+	Sante::class,
+	RedirectionAnonyme::class,
+	EntityTypeManagerInterface::class,
+	AccountProxyInterface::class,
+	OpenIDConnectClaims::class,
+	OpenIDConnectClientEntityInterface::class,
+	OpenIDConnectClientInterface::class,
+	OpenIDConnectSessionInterface::class,
+	\Symfony\Component\HttpFoundation\Session\SessionInterface::class,
+	\Drupal\Core\Routing\LocalRedirectResponse::class,
+] as $nom) {
+	if (!class_exists($nom) && !interface_exists($nom)) {
+		$erreurs[] = "introuvable, ou l'une de ses dépendances l'est : $nom";
+	}
+}
+
+// --- 2. Les méthodes appelées --------------------------------------------------
+foreach ([
+	[OpenIDConnectClientInterface::class, 'authorize'],
+	[OpenIDConnectClientInterface::class, 'getEndpoints'],
+	[OpenIDConnectClientInterface::class, 'getClientScopes'],
+	[OpenIDConnectClientEntityInterface::class, 'getPlugin'],
+	[OpenIDConnectSessionInterface::class, 'saveDestination'],
+	[OpenIDConnectSessionInterface::class, 'saveOp'],
+	[OpenIDConnectClaims::class, 'getScopes'],
+] as [$classe, $methode]) {
+	if (!method_exists($classe, $methode)) {
+		$erreurs[] = "méthode absente : $classe::$methode()";
+	}
+}
+
+// --- 3. Les chemins de routes que le module reconnaît --------------------------
+$lire = function (string $fichier, array $routes) use (&$erreurs): array {
+	$chemins = array_fill_keys($routes, NULL);
+	if (!is_file(RACINE . $fichier)) {
+		$erreurs[] = "fichier de routes absent : $fichier";
+		return $chemins;
+	}
+	try {
+		$yaml = Yaml::parseFile(RACINE . $fichier, Yaml::PARSE_CUSTOM_TAGS);
+	}
+	catch (Throwable $e) {
+		$erreurs[] = "fichier de routes illisible : $fichier";
+		return $chemins;
+	}
+	foreach ($routes as $route) {
+		$chemins[$route] = is_array($yaml) && isset($yaml[$route]['path']) && is_string($yaml[$route]['path'])
+			? $yaml[$route]['path'] : NULL;
+	}
+	return $chemins;
+};
+
+$attendus = [
+	'/web/modules/contrib/openid_connect/openid_connect.routing.yml' => [
+		// Le rappel de Keycloak : dispensé de connexion par « /openid-connect/ ».
+		'openid_connect.redirect_controller_redirect' => '/openid-connect/{openid_connect_client}',
+	],
+	'/web/core/modules/user/user.routing.yml' => [
+		// Fermés par le module.
+		'user.register' => '/user/register',
+		'user.pass' => '/user/password',
+		// Renvoyés vers Keycloak.
+		'user.login' => '/user/login',
+	],
+];
+foreach ($attendus as $fichier => $routes) {
+	foreach ($lire($fichier, array_keys($routes)) as $route => $chemin) {
+		if ($chemin !== $routes[$route]) {
+			$erreurs[] = "la route $route n'a plus le chemin attendu ($routes[$route]) : "
+				. var_export($chemin, TRUE);
+		}
+	}
+}
+
+// --- 4. Les fichiers YAML du module --------------------------------------------
+$fichiers = [
+	'fidfh_sso_drupal.info.yml',
+	'fidfh_sso_drupal.routing.yml',
+	'fidfh_sso_drupal.services.yml',
+	'config/install/openid_connect.client.keycloak.yml',
+];
+$yaml_module = [];
+foreach ($fichiers as $fichier) {
+	try {
+		$yaml_module[$fichier] = Yaml::parseFile(MODULE . '/' . $fichier, Yaml::PARSE_CUSTOM_TAGS);
+	}
+	catch (Throwable $e) {
+		$erreurs[] = "$fichier illisible : " . $e->getMessage();
+	}
+}
+
+$info = $yaml_module['fidfh_sso_drupal.info.yml'] ?? [];
+if (($info['type'] ?? NULL) !== 'module' || !in_array('openid_connect:openid_connect', $info['dependencies'] ?? [], TRUE)) {
+	$erreurs[] = "fidfh_sso_drupal.info.yml : type ou dépendance openid_connect absent";
+}
+if ((($yaml_module['fidfh_sso_drupal.routing.yml']['fidfh_sso_drupal.sante']['path'] ?? NULL)) !== '/fidfh-sante') {
+	$erreurs[] = 'fidfh_sso_drupal.routing.yml : route fidfh_sso_drupal.sante absente';
+}
+$client = $yaml_module['config/install/openid_connect.client.keycloak.yml'] ?? [];
+if (($client['id'] ?? NULL) !== RedirectionAnonyme::CLIENT || ($client['plugin'] ?? NULL) !== 'generic') {
+	$erreurs[] = 'config/install/openid_connect.client.keycloak.yml : squelette du client inattendu';
+}
+// Le squelette est vide de réglages : la pile les écrit.
+foreach (['client_id', 'client_secret', 'issuer_url', 'authorization_endpoint', 'token_endpoint', 'userinfo_endpoint'] as $clef) {
+	if (($client['settings'][$clef] ?? NULL) !== '') {
+		$erreurs[] = "config/install/openid_connect.client.keycloak.yml : $clef doit être vide dans l'image";
+	}
+}
+
+// --- 5. Les services que le module injecte ------------------------------------
+// Chaque « @service » de ses arguments doit être déclaré par le cœur ou par
+// un module installé (openid_connect). Les fichiers qui ne se lisent pas sont
+// sautés : ils ne sont pas en cause.
+$declares = static function (): array {
+	$trouves = [];
+	$fichiers_yml = array_merge(
+		[RACINE . '/web/core/core.services.yml'],
+		glob(RACINE . '/web/core/modules/*/*.services.yml') ?: [],
+		glob(RACINE . '/web/modules/contrib/*/*.services.yml') ?: [],
+		glob(RACINE . '/web/profiles/*/*.services.yml') ?: []
+	);
+	sort($fichiers_yml);
+	foreach (array_unique($fichiers_yml) as $fichier) {
+		try {
+			// Les fichiers de services du cœur portent des étiquettes propres à
+		// Symfony (!tagged_iterator, !tagged_locator) : sans l'option qui les
+		// admet, la lecture échoue et le fichier serait sauté.
+		$yaml = Yaml::parseFile($fichier, Yaml::PARSE_CUSTOM_TAGS);
+		}
+		catch (Throwable $e) {
+			continue;
+		}
+		foreach ($yaml['services'] ?? [] as $nom => $definition) {
+			if (is_string($nom)) {
+				$trouves[$nom] = TRUE;
+			}
+		}
+	}
+	return $trouves;
+};
+$services = $declares();
+foreach ($yaml_module['fidfh_sso_drupal.services.yml']['services'] ?? [] as $nom => $definition) {
+	foreach ($definition['arguments'] ?? [] as $argument) {
+		if (is_string($argument) && str_starts_with($argument, '@') && !isset($services[substr($argument, 1)])) {
+			$erreurs[] = "service injecté déclaré nulle part : $argument (dans $nom)";
+		}
+	}
+}
+
+if ($erreurs !== []) {
+	fwrite(STDERR, "ERREUR : le module fidfh_sso_drupal ne s'accorde plus à openid_connect ni au cœur\n");
+	foreach ($erreurs as $erreur) {
+		fwrite(STDERR, "  - $erreur\n");
+	}
+	exit(1);
+}
+
+echo "fidfh_sso_drupal : classes, méthodes, services et chemins de routes vérifiés\n";

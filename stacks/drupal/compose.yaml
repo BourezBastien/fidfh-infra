@@ -1,0 +1,113 @@
+# Drupal — extranet (rôle « drupal », zone DMZ) et intranet (rôle « drupal-int »,
+# zone interne). La même pile pour les deux rôles : install.sh choisit, d'après
+# FIDFH_ROLE, le nom public, l'émetteur SSO et le client Keycloak.
+#
+#   docker compose up -d
+#   docker compose logs -f drupal        première installation (plusieurs minutes)
+#
+# Paramètres : .env (modèle : .env.example), écrit par install.sh ; et
+# autorite-locale.crt, sa racine de l'autorité locale de l'infrastructure (vide
+# s'il n'y en a pas).
+#
+# Deux conteneurs :
+#   db      MariaDB 11.8 officielle, jointe par le réseau interne de la pile ;
+#   drupal  l'image FIDFH (PHP-FPM 8.3 + nginx + Open Intranet + le module de
+#           connexion forcée). Au premier démarrage, elle installe le site ; les
+#           volumes font la durée. Les réglages SSO sont écrits par install.sh.
+#
+# Port publié : 8080, sur l'adresse de la VM seulement, à l'intention du seul
+# inverseur (Caddy de la DMZ en extranet, Caddy du VPN en intranet) : le
+# pare-feu de la VM le lui réserve (fidfh_docker_sources, lib.sh).
+
+name: fidfh-drupal
+
+services:
+  db:
+    # Série 11.8 (LTS), correctif du 2 décembre 2026 (Docker Hub : mariadb).
+    # Drupal 11 recommande l'isolement READ-COMMITTED et l'utf8mb4.
+    image: mariadb:11.8.10
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_general_ci
+      - --transaction-isolation=READ-COMMITTED
+    environment:
+      # La base et son compte sont créés à la première initialisation du volume.
+      MARIADB_DATABASE: drupal
+      MARIADB_USER: drupal
+      MARIADB_PASSWORD: ${DRUPAL_DB_PASSWORD:?DRUPAL_DB_PASSWORD_manquant_dans_.env}
+      MARIADB_ROOT_PASSWORD: ${DRUPAL_DB_ROOT_PASSWORD:?DRUPAL_DB_ROOT_PASSWORD_manquant_dans_.env}
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  drupal:
+    # Image du dépôt, construite par .github/workflows/images-drupal.yml et
+    # publiée sur ghcr.io : version d'Open Intranet.
+    image: ghcr.io/bourezbastien/fidfh-drupal:1.12.1
+    restart: unless-stopped
+    # docker-init en PID 1 : signaux transmis au point d'entrée, zombies repris.
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Base (nom, compte et hôte par défaut : ceux de l'image).
+      DRUPAL_DB_PASSWORD: ${DRUPAL_DB_PASSWORD:?DRUPAL_DB_PASSWORD_manquant_dans_.env}
+      # Écrit dans settings.php au démarrage (jamais dans l'image).
+      DRUPAL_HASH_SALT: ${DRUPAL_HASH_SALT:?DRUPAL_HASH_SALT_manquant_dans_.env}
+      DRUPAL_SITE_NAME: ${DRUPAL_SITE_NAME:?DRUPAL_SITE_NAME_manquant_dans_.env}
+      DRUPAL_PROXY_ADDRESSES: ${DRUPAL_PROXY_ADDRESSES:?DRUPAL_PROXY_ADDRESSES_manquant_dans_.env}
+      # Utilisateur 1 à l'installation, et expéditeur du site.
+      DRUPAL_ADMIN_PASSWORD: ${DRUPAL_ADMIN_PASSWORD:?DRUPAL_ADMIN_PASSWORD_manquant_dans_.env}
+      DRUPAL_SITE_MAIL: ${DRUPAL_SITE_MAIL:?DRUPAL_SITE_MAIL_manquant_dans_.env}
+    ports:
+      # HTTP seul, sur l'adresse de la VM. Le TLS est terminé par l'inverseur.
+      - target: 8080
+        host_ip: ${FIDFH_IP:?FIDFH_IP_manquant_dans_.env}
+        published: "8080"
+    # Drupal (échange du code, userinfo, clés) joint Keycloak par son NOM PUBLIC,
+    # en TLS : l'émetteur des jetons doit être le même pour le navigateur et
+    # pour le serveur. Ici, ce nom est résolu vers l'inverseur qui le sert :
+    # le proxy de la DMZ en extranet, le VPN en intranet.
+    extra_hosts:
+      - "${DRUPAL_SSO_HOST:?DRUPAL_SSO_HOST_manquant_dans_.env}:${DRUPAL_SSO_HOST_IP:?DRUPAL_SSO_HOST_IP_manquant_dans_.env}"
+    volumes:
+      - fichiers-publics:/opt/drupal/web/sites/default/files
+      - fichiers-prives:/opt/drupal/web/sites/private_files
+      - bibliotheques:/opt/drupal/web/libraries
+      - etat:/var/lib/fidfh-drupal
+      # Racine de l'autorité locale de l'infrastructure (celle du proxy de la
+      # DMZ quand il n'a pas de jeton Cloudflare), écrite par install.sh : vide
+      # s'il n'y en a pas. Le point d'entrée de l'image l'ajoute à celles du
+      # système pour les appels à Keycloak. Jamais créé par Docker : absent, la
+      # pile refuse de partir (installer par install.sh).
+      - type: bind
+        source: ./autorite-locale.crt
+        target: /etc/fidfh/autorite-locale.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      # Le point de santé du module fidfh_sso_drupal, avec l'en-tête Host du nom
+      # public (Drupal n'accepte que lui). Tant que le site s'installe, nginx
+      # n'écoute pas : le contrôle reste en échec sans compter.
+      test:
+        - CMD-SHELL
+        - curl -fsS -m 5 -H "Host: $$DRUPAL_SITE_NAME" http://127.0.0.1:8080/fidfh-sante >/dev/null || exit 1
+      start_period: 30m
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  db:
+  fichiers-publics:
+  fichiers-prives:
+  bibliotheques:
+  etat:

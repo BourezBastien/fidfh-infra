@@ -1,0 +1,30 @@
+# Squelette du client OpenID Connect de Keycloak. Créé à l'activation du
+# module (configuration d'installation), avec des valeurs VIDES : aucun réglage
+# SSO n'est dans l'image. stacks/drupal/install.sh les écrit (drush config:set) :
+# identifiant et secret du client, émetteur, points d'accès, vérification du
+# id_token, scopes.
+#
+# Même forme que le client de la recette « openintranet_sso_keycloak » de la
+# distribution (plugin « generic », points d'accès explicites). Les clés
+# correspondent au schéma openid_connect.client.plugin.generic.
+langcode: en
+status: true
+dependencies:
+  enforced:
+    module:
+      - openid_connect
+id: keycloak
+label: Keycloak
+plugin: generic
+settings:
+  client_id: ''
+  client_secret: ''
+  issuer_url: ''
+  authorization_endpoint: ''
+  token_endpoint: ''
+  userinfo_endpoint: ''
+  end_session_endpoint: ''
+  scopes:
+    - openid
+    - email
+    - profile

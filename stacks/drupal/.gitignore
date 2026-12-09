@@ -1,0 +1,4 @@
+# Fichiers écrits dans la VM par install.sh, au moment de l'installation.
+# racine de l'autorité locale de l'infrastructure (certificat public, propre à
+# une installation), apportée au conteneur pour ses appels à Keycloak.
+autorite-locale.crt

@@ -1,0 +1,14 @@
+# Services du module. Arguments explicites : les services sont ceux du cœur et
+# d'openid_connect (la version 3.0.0-alpha11 installée par la distribution) ;
+# check-oidc-api.php, à la construction de l'image, vérifie qu'ils sont déclarés.
+services:
+  fidfh_sso_drupal.redirection_anonyme:
+    class: Drupal\fidfh_sso_drupal\EventSubscriber\RedirectionAnonyme
+    arguments:
+      - '@current_user'
+      - '@entity_type.manager'
+      - '@openid_connect.claims'
+      - '@openid_connect.session'
+      - '@session'
+    tags:
+      - { name: event_subscriber }
