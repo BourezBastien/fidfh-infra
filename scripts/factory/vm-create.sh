@@ -141,7 +141,7 @@ etape "Service du préseed sur $GATEWAY:$SERVE_PORT"
 cd "$FACTORY_DIR"
 python3 -m http.server "$SERVE_PORT" --bind "$GATEWAY" >/dev/null 2>&1 &
 HTTP_PID=$!
-trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
+trap 'kill "$HTTP_PID" "${READER_PID:-}" 2>/dev/null || true' EXIT
 sleep 1
 
 # --- 6. Création de la VM ------------------------------------------------------
@@ -172,10 +172,43 @@ EOF
 etape "Installation Debian (préseed crypto + Clevis) ; la VM s'éteint à la fin"
 qm start "$VMID"
 
+# Capture de la console série depuis le démarrage : le socket QEMU ne livre
+# que le flux à partir de la connexion, le lecteur s'y connecte donc aussitôt
+# et journalise tout dans factory/console-<vmid>.log (diagnostics compris).
+CONSOLE_LOG="$FACTORY_DIR/console-$VMID.log"
+: > "$CONSOLE_LOG"
+(
+	for _ in $(seq 1 30); do
+		[ -S "/var/run/qemu-server/$VMID.serial0" ] && break
+		sleep 1
+	done
+	python3 - "$CONSOLE_LOG" "/var/run/qemu-server/$VMID.serial0" <<'PYREAD'
+import socket, sys
+sortie = open(sys.argv[1], "ab")
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[2])
+s.settimeout(2)
+while True:
+	try:
+		morceau = s.recv(65536)
+		if not morceau:
+			break
+		sortie.write(morceau)
+		sortie.flush()
+	except socket.timeout:
+		continue
+	except OSError:
+		break
+PYREAD
+) &
+READER_PID=$!
+
 DEADLINE=$((SECONDS + TIMEOUT_INSTALL))
 while ! qm status "$VMID" 2>/dev/null | /usr/bin/grep -q 'status: stopped'; do
 	if [ "$SECONDS" -ge "$DEADLINE" ]; then
-		die "installation trop longue (${TIMEOUT_INSTALL}s). Suivre la console : qm terminal $VMID"
+		echo "--- console série (dernières lignes) ---"
+		tail -n 20 "$CONSOLE_LOG" 2>/dev/null
+		die "installation trop longue (${TIMEOUT_INSTALL}s) ; console complète : $CONSOLE_LOG"
 	fi
 	sleep 10
 done
