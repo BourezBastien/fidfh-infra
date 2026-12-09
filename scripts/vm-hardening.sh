@@ -254,7 +254,14 @@ echo "  agent actif, bouncer nftables branché (vm-bouncer)"
 etape "node_exporter (9100) : réservé à la supervision par le pare-feu"
 systemctl enable prometheus-node-exporter >/dev/null 2>&1 || true
 systemctl restart prometheus-node-exporter
-ss -ltn | /usr/bin/grep -q ':9100 ' || die "node_exporter n'écoute pas sur 9100"
+# Le service est déclaré « simple » : le redémarrage rend la main avant que le
+# port soit lié. La socket est attendue (jusqu'à 20 s), pas supposée.
+n=0
+until ss -ltn | /usr/bin/grep -q ':9100 '; do
+	n=$((n + 1))
+	[ "$n" -lt 10 ] || die "node_exporter n'écoute pas sur 9100 : $(systemctl is-active prometheus-node-exporter)"
+	sleep 2
+done
 echo "  actif"
 
 etape "Mises à jour de sécurité automatiques"

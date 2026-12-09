@@ -91,13 +91,16 @@ if [ -n "${FIDFH_NET1:-}" ]; then
 	NET1_GW="${NET1_IP%.*}.1"
 	# Deux cartes : l'installateur demande laquelle configurer. Répondu sur la
 	# ligne de noyau (le préseed arrive après, par le réseau) : la première
-	# carte virtio de Proxmox est ens18.
+	# carte virtio de Proxmox est ens18. L'initramfs a la même question au
+	# démarrage (adresse statique pour joindre Tang) : la carte y est nommée.
 	NET1_ARGS="netcfg/choose_interface=ens18"
+	NET1_IFACE="ens18"
 	NET1_CREATE=(--net1 "virtio,bridge=$NET1_BRIDGE")
 else
 	NET1_IP=""
 	NET1_GW=""
 	NET1_ARGS=""
+	NET1_IFACE=""
 	NET1_CREATE=()
 fi
 
@@ -204,6 +207,7 @@ PRESEED="$FACTORY_DIR/preseed-$VMID.cfg"
 		-e "s|@PASSPHRASE@|$PASSPHRASE|g" \
 		-e "s|@BASTIEN_HASH@|$BASTIEN_HASH|g" \
 		-e "s|@TANG_URL@|$TANG_URL|g" \
+		-e "s|@IFACE@|$NET1_IFACE|g" \
 		"$TEMPLATE" > "$PRESEED")
 
 # --- 5. Serveur HTTP éphémère pour le préseed ---------------------------------
