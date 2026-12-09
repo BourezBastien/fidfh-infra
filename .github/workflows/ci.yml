@@ -1,0 +1,20 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: shellcheck des scripts
+        run: |
+          find scripts -name '*.sh' -print0 | xargs -0 shellcheck --severity=warning
+
+      - name: Tests du script DNS (22 contrôles, sans réseau)
+        run: python3 -m unittest discover -s dns -p 'test_*.py' -v
