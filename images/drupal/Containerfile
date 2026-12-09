@@ -76,6 +76,11 @@ RUN apt-get update \
     && docker-php-ext-install -j "$(nproc)" pdo_mysql gd zip intl opcache bcmath exif \
     && rm -rf /var/lib/apt/lists/*
 
+# --- Composer -------------------------------------------------------------------
+# Étape à part : « --from » n'admet pas de variable (BuildKit refuse de
+# construire), l'étape doit porter un nom.
+FROM composer:${COMPOSER_VERSION} AS composer
+
 # --- Sources -------------------------------------------------------------------
 # Composer, puis Open Intranet installé à la construction, sans développement.
 FROM extensions AS sources
@@ -83,7 +88,7 @@ FROM extensions AS sources
 ARG COMPOSER_VERSION
 ARG OPENINTRANET_VERSION
 ARG OPENINTRANET_COMMIT
-COPY --from=composer:${COMPOSER_VERSION} /usr/bin/composer /usr/local/bin/composer
+COPY --from=composer /usr/bin/composer /usr/local/bin/composer
 
 # Composer en root dans un conteneur : sans COMPOSER_ALLOW_SUPERUSER, les
 # plugins sont désactivés (celui de Drupal pose index.php et les fichiers de
