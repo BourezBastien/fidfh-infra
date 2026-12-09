@@ -139,6 +139,9 @@ fi
 if ! /usr/bin/grep -qFf "$AUTOMATION_KEY.pub" "$KEYS_PUB"; then
 	cat "$AUTOMATION_KEY.pub" >> "$KEYS_PUB"
 fi
+# Une VM recréée sur la même adresse a une nouvelle clé d'hôte : l'ancienne
+# entrée est retirée pour que « accept-new » accepte la nouvelle.
+ssh-keygen -R "$IP" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || true
 
 # Dernières lignes lisibles de la console : sans séquences de terminaux, et
 # sans les valeurs que l'installateur recopie (il affiche la commande en échec).
