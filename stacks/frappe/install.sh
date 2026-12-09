@@ -98,6 +98,26 @@ until docker compose exec -T backend curl -s --fail -H "Host: ${nom%%|*}" http:/
 	sleep 2
 done
 
+# --- Visio : le site Suite relié au serveur SFU -------------------------------
+# Deux clés du site_config.json du site (stacks/frappe/SUITE-MEET.md) : l'origine
+# publique du SFU et le secret qui signe les jetons des participants, généré
+# par la pile sfu et apporté ici par l'hôte.
+if [ "$INTERNE" = 0 ]; then
+	etape "Visio : liaison du site Suite au SFU"
+	if [ -n "${SFU_SECRET:-}" ]; then
+		site_visio=$(fidfh_fqdn visio)
+		sfu_url="https://$(fidfh_fqdn sfu)"
+		docker compose exec -T backend bench --site "$site_visio" execute frappe.installer.update_site_config \
+			--kwargs "{\"key\": \"sfu_server_url\", \"value\": \"$sfu_url\"}" >/dev/null
+		docker compose exec -T backend bench --site "$site_visio" execute frappe.installer.update_site_config \
+			--kwargs "{\"key\": \"sfu_secret\", \"value\": \"$SFU_SECRET\"}" >/dev/null
+		docker compose exec -T backend bench --site "$site_visio" clear-cache >/dev/null
+		ok "site $site_visio relié au SFU $sfu_url"
+	else
+		ko "SFU_SECRET manque : lancer « role.sh sfu $FIDFH_ENV », puis relancer « role.sh frappe $FIDFH_ENV »"
+	fi
+fi
+
 etape "Contrôles"
 for entree in "${SITES[@]}"; do
 	nom=${entree%%|*}
