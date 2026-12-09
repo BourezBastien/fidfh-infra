@@ -65,9 +65,10 @@ need_ipv4 IP "$IP"
 need_num CORES "$CORES"
 need_num MEM "$MEM"
 need_num DISK "$DISK"
-# Les adresses restent dans les zones FIDFH (interne ou DMZ).
+# Les adresses restent dans les zones FIDFH (interne ou DMZ). Chaque octet
+# doit être ≤ 255 : le mot est éclaté (sans guillemets) après le remplacement.
 [[ $IP =~ ^10\.(10|30)\.0\.[0-9]{1,3}$ ]] || die "IP hors des zones FIDFH (10.10.0.0/24, 10.30.0.0/24) : $IP"
-for octet in "${IP//./ }"; do
+for octet in ${IP//./ }; do
 	[ "$octet" -le 255 ] || die "octet IPv4 invalide dans $IP"
 done
 

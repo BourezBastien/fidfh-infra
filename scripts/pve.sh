@@ -266,14 +266,21 @@ section_sauvegardes() {
 		echo "  un job de sauvegarde existe déjà : inchangé"
 		return 0
 	fi
-	pvesh create /cluster/backup \
-		--schedule '02:30' \
-		--storage local \
-		--mode snapshot \
-		--compress zstd \
-		--prune-backups keep-daily=7,keep-weekly=4 \
-		--mailnotification failure >/dev/null
-	echo "  job créé (exécuté par pvescheduler)"
+	# L'entrée est écrite dans /etc/pve/jobs.cfg, le format que lit
+	# pvescheduler ; l'identifiant est un UUID, comme ceux de l'interface.
+	local jobid
+	jobid=$(cat /proc/sys/kernel/random/uuid)
+	cat >> /etc/pve/jobs.cfg <<EOF
+vzdump: $jobid
+	schedule 02:30
+	storage local
+	mode snapshot
+	compress zstd
+	prune-backups keep-daily=7,keep-weekly=4
+	mailnotification failure
+EOF
+	pvesh get /cluster/backup --output-format json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print("  job créé :", d[0].get("id", "?"))' 2>/dev/null \
+		|| echo "  job écrit dans /etc/pve/jobs.cfg"
 }
 
 case "$ACTION" in
