@@ -210,44 +210,56 @@ section_crowdsec() {
 }
 
 write_firewall_rules() {
+	# Écrit les règles avec le pare-feu désactivé : l'armement ne se fait
+	# qu'après la validation de compilation. Paramètres standards seuls :
+	# -comment avec guillemets et espaces fait échouer le parseur (vu le
+	# 2026-12-09, cinq règles rejetées d'un coup).
 	cat > "$FIREWALL" <<CONF
 # FIDFH v2 — pare-feu de l'hôte. Géré par scripts/pve.sh, ne pas éditer à la main.
 # policy_in DROP : l'hôte n'accepte que ce qui est listé. Les VM ne sont pas
 # filtrées par Proxmox (pas de firewall=1 sur leurs NIC) : elles portent leur
 # propre nftables. Le trafic NAT des zones (forward) n'est pas touché.
 [OPTIONS]
-enable: 1
+enable: 0
 policy_in: DROP
 policy_out: ACCEPT
 log_ratelimit: enable=1,rate=3/second,burst=5
 
 [RULES]
-IN SSH(ACCEPT) -source $ADMIN_IP/32 -log nolog -comment "SSH administration"
-IN ACCEPT -source 10.10.0.0/24 -log nolog -comment "zone interne"
-IN ACCEPT -source 10.30.0.0/24 -log nolog -comment "zone DMZ"
-IN ACCEPT -source $ADMIN_IP/32 -p tcp -dport 8006 -log nolog -comment "interface PVE"
-IN ACCEPT -p icmp -comment "ping"
+IN SSH(ACCEPT) -source $ADMIN_IP/32
+IN ACCEPT -source 10.10.0.0/24
+IN ACCEPT -source 10.30.0.0/24
+IN ACCEPT -source $ADMIN_IP/32 -p tcp -dport 8006
+IN ACCEPT -p icmp
 CONF
 }
 
 arm_disarm_timer() {
 	# Retour arrière automatique : si le minuteur n'est pas arrêté avant
-	# l'échéance, le pare-feu repasse à enable: 0.
+	# l'échéance, le pare-feu repasse à enable: 0. Le minuteur est obligatoire :
+	# sans lui, on ne s'arme pas.
 	systemctl stop "$DISARM_TIMER" 2>/dev/null || true
 	systemd-run --on-active="${FIDFH_ARM_MIN:-3}min" --unit="${DISARM_TIMER%.timer}" \
 		bash -c 'sed -i "s/^enable: 1/enable: 0/" /etc/pve/firewall/cluster.fw' >/dev/null
+	systemctl list-timers --no-legend 2>/dev/null | /usr/bin/grep -q fidfh-firewall-disarm \
+		|| die "le minuteur de retour arrière n'a pas été créé : armement refusé"
 }
 
 section_parefeu() {
 	etape "Pare-feu Proxmox : DROP à l'entrée, armé ${FIDFH_ARM_MIN:-3} min"
 	write_firewall_rules
+	# Validation avant armement : le fichier reste désactivé si une règle
+	# ne compile pas.
+	if pve-firewall compile 2>&1 | /usr/bin/grep -qiE 'unable to parse|error'; then
+		pve-firewall compile 2>&1 | /usr/bin/grep -iE 'unable to parse|error' | head -5
+		die "les règles ne compilent pas : pare-feu laissé désactivé, rien n'est appliqué"
+	fi
+	sed -i 's/^enable: 0$/enable: 1/' "$FIREWALL"
 	pve-firewall restart >/dev/null 2>&1 || systemctl restart pve-firewall
 	pve-firewall status | /usr/bin/grep -q enabled || die "le pare-feu PVE reste désactivé"
 	arm_disarm_timer
-	echo "  règles posées : SSH et 8006 depuis $ADMIN_IP, tout depuis 10.10.0.0/24 et 10.30.0.0/24, icmp"
-	echo "  TA SESSION SSH DOIT TENIR. Vérifie que tu peux rouvrir une connexion,"
-	echo "  puis confirme :   bash pve.sh pare-feu-confirme"
-	echo "  sans confirmation dans ${FIDFH_ARM_MIN:-3} min, le pare-feu se désarme tout seul."
+	echo "  règles posées et compilées : SSH et 8006 depuis $ADMIN_IP, tout depuis"
+	echo "  10.10.0.0/24 et 10.30.0.0/24, icmp ; retour arrière armé ${FIDFH_ARM_MIN:-3} min"
 }
 
 section_parefeu_confirme() {
