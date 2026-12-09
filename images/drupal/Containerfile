@@ -130,11 +130,12 @@ RUN sh /usr/local/lib/fidfh/prepare-sources.sh /opt/drupal
 # ou si la version de PHP ne convient pas à une dépendance.
 RUN composer check-platform-reqs --no-dev
 
-# Les versions réellement installées, pour la trace.
+# Les versions réellement installées, pour la trace. Le délimiteur de sed est
+# « | » : les noms de paquets contiennent des « / ».
 RUN { \
         echo "openintranet ${OPENINTRANET_VERSION} (${OPENINTRANET_COMMIT})"; \
         for paquet in drupal/core drupal/openid_connect drush/drush; do \
-            composer show "$paquet" 2>/dev/null | sed -n "s/^versions *: *\(.*\)$/${paquet} \1/p"; \
+            composer show "$paquet" 2>/dev/null | sed -n "s|^versions *: *\(.*\)$|${paquet} \1|p"; \
         done; \
     } > /opt/drupal/VERSIONS-FIDFH.txt
 
