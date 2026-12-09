@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+#
+# Caddy FIDFH — Caddy officiel 2.11.9 + le module DNS Cloudflare
+# (github.com/caddy-dns/cloudflare), pour le défi DNS-01 de Let's Encrypt.
+#
+# C'est l'image de l'inverseur de proxy du nom public de la DMZ (pile « caddy »)
+# et de celui des noms internes (pile « vpn »). Deux usages, un seul binaire :
+# les chemins et les règles de chaque pile vivent dans son Caddyfile, jamais ici.
+#
+# Forme recommandée par la doc Caddy (« Build from source » : image « -builder »,
+# xcaddy, puis recopie du binaire sur l'image officielle). Le module est épinglé
+# à une version exacte ; Caddy aussi, par ARG, pour suivre les correctifs de la
+# série 2.11 sans changer de comportement.
+#
+# Construit par .github/workflows/images-caddy.yml et publié sous
+# ghcr.io/<propriétaire>/fidfh-caddy:<version>. Le Caddyfile de la pile « caddy »
+# emploie {client_ip}, apparu en Caddy 2.10 : rien de plus ancien.
+
+ARG CADDY_VERSION=2.11.9
+FROM caddy:${CADDY_VERSION}-builder AS builder
+
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    xcaddy build --with github.com/caddy-dns/cloudflare@v0.2.4
+
+FROM caddy:${CADDY_VERSION}
+
+COPY --from=builder /usr/bin/caddy /usr/bin/caddy
