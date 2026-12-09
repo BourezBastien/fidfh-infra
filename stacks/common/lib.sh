@@ -1,0 +1,257 @@
+# stacks/common/lib.sh — bibliothèque commune des rôles FIDFH.
+#
+# Sourcée des deux côtés :
+#   - scripts/role.sh, sur l'hôte Proxmox (table des machines) ;
+#   - stacks/<pile>/install.sh et check.sh, DANS la VM (adresses, noms,
+#     .env, attentes, contrôles), où elle est copiée en /opt/fidfh/common/lib.sh.
+#
+# Aucun secret ici : les secrets sont tirés au hasard dans la VM et restent
+# dans le .env de la pile (0600, sur disque chiffré).
+
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+die() { echo "ERREUR : $*" >&2; exit 1; }
+etape() { echo "== $*"; }
+ok() { echo "  OK  $*"; }
+ko() { echo "  ECHEC  $*" >&2; FIDFH_ECHECS=$((FIDFH_ECHECS + 1)); }
+fidfh_resume() {
+	if [ "${FIDFH_ECHECS:-0}" -gt 0 ]; then
+		die "${FIDFH_ECHECS} contrôle(s) en échec"
+	fi
+}
+rand() { openssl rand -hex "${1:-24}"; }
+
+# --- Environnement -----------------------------------------------------------
+# FIDFH_ENV vaut « test » (machines et noms de test) ou « prod ». En test, les
+# noms publics portent un préfixe : test-formations.fidfh.org.
+FIDFH_DOMAIN=fidfh.org
+FIDFH_ENV=${FIDFH_ENV:-test}
+case "$FIDFH_ENV" in
+test) FIDFH_PREFIX=test- ;;
+prod) FIDFH_PREFIX= ;;
+*) die "FIDFH_ENV vaut « test » ou « prod » (lu : $FIDFH_ENV)" ;;
+esac
+
+# --- Table des machines ------------------------------------------------------
+# rôle → « vmid nom pont adresse cœurs mémoire_Mio disque_Gio ».
+# Le second NIC du VPN (coté DMZ) est décrit par fidfh_net1.
+fidfh_params() {
+	case "$1-$FIDFH_ENV" in
+	proxy-test) echo "101 test-proxy vmbr2 10.30.0.101 2 1024 8" ;;
+	keycloak-test) echo "102 test-keycloak vmbr2 10.30.0.102 2 2048 8" ;;
+	frappe-test) echo "103 test-frappe vmbr2 10.30.0.103 4 4096 16" ;;
+	drupal-test) echo "104 test-drupal vmbr2 10.30.0.104 2 2048 12" ;;
+	sfu-test) echo "105 test-sfu vmbr2 10.30.0.105 2 2048 8" ;;
+	vpn-test) echo "201 test-vpn vmbr1 10.10.0.201 2 2048 10" ;;
+	frappe-int-test) echo "202 test-frappe-int vmbr1 10.10.0.202 4 4096 16" ;;
+	drupal-int-test) echo "203 test-drupal-int vmbr1 10.10.0.203 2 2048 12" ;;
+	monitoring-test) echo "204 test-monitoring vmbr1 10.10.0.204 2 2048 16" ;;
+	proxy-prod) echo "110 dmz-proxy vmbr2 10.30.0.2 2 2048 8" ;;
+	keycloak-prod) echo "111 dmz-keycloak vmbr2 10.30.0.10 2 2048 8" ;;
+	frappe-prod) echo "112 dmz-frappe vmbr2 10.30.0.20 4 4096 32" ;;
+	drupal-prod) echo "113 dmz-drupal vmbr2 10.30.0.30 2 2048 20" ;;
+	sfu-prod) echo "114 dmz-sfu vmbr2 10.30.0.40 2 2048 8" ;;
+	vpn-prod) echo "210 int-vpn vmbr1 10.10.0.2 2 2048 10" ;;
+	frappe-int-prod) echo "211 int-frappe vmbr1 10.10.0.20 4 4096 32" ;;
+	drupal-int-prod) echo "212 int-drupal vmbr1 10.10.0.30 2 2048 20" ;;
+	monitoring-prod) echo "213 monitoring vmbr1 10.10.0.40 2 4096 24" ;;
+	*) die "rôle inconnu : $1 (environnement $FIDFH_ENV)" ;;
+	esac
+}
+
+# Deuxième NIC (VM du VPN seulement) : « pont adresse », vide ailleurs.
+fidfh_net1() {
+	case "$1-$FIDFH_ENV" in
+	vpn-test) echo "vmbr2 10.30.0.201" ;;
+	vpn-prod) echo "vmbr2 10.30.0.3" ;;
+	*) echo "" ;;
+	esac
+}
+
+# Rôle → adresse. Le VPN a deux adresses : « vpn » donne l'adresse interne,
+# « vpn-dmz » celle de la DMZ.
+fidfh_ip() {
+	case "$1" in
+	vpn-dmz) fidfh_net1 vpn | awk '{print $2}' ;;
+	*) fidfh_params "$1" | awk '{print $4}' ;;
+	esac
+}
+
+# Rôle → dossier de la pile (stacks/). L'intranet réutilise la pile Drupal.
+fidfh_stack() {
+	case "$1" in
+	drupal-int) echo "drupal" ;;
+	*) echo "$1" ;;
+	esac
+}
+
+# Nom public d'une application : fidfh_fqdn formations → test-formations.fidfh.org
+fidfh_fqdn() { printf '%s%s.%s' "$FIDFH_PREFIX" "$1" "$FIDFH_DOMAIN"; }
+
+# Rôle → noms des applications servies (pour l'affichage).
+fidfh_apps() {
+	case "$1" in
+	proxy) echo "extranet formations chat visio" ;;
+	keycloak) echo "id" ;;
+	frappe) echo "formations chat visio" ;;
+	drupal) echo "extranet" ;;
+	sfu) echo "sfu" ;;
+	vpn) echo "vpn" ;;
+	frappe-int) echo "suite" ;;
+	drupal-int) echo "intranet" ;;
+	monitoring) echo "monitoring" ;;
+	esac
+}
+
+# --- Durcissement : sources autorisées par rôle ------------------------------
+# Affiche « port@source », pour le durcissement de la VM :
+#   SSH   : l'hôte (passerelle de la VM) et la VM de supervision ;
+#   TCP   : ports écoutés hors Docker (node_exporter) réservés à la supervision.
+fidfh_ssh_from() {
+	local passerelle
+	passerelle=$(fidfh_ip "$1")
+	echo "${passerelle%.*}.1/32 $(fidfh_ip monitoring)/32"
+}
+fidfh_input_tcp() { echo "9100@$(fidfh_ip monitoring)/32"; }
+
+# Ports UDP ouverts à tous, écoutés par la VM elle-même (hors Docker) : le SFU
+# de la visio publique (plage média et STUN).
+fidfh_input_udp() {
+	case "$1" in
+	sfu) echo "3478@0.0.0.0/0 40000-40003@0.0.0.0/0" ;;
+	*) echo "" ;;
+	esac
+}
+
+# Ports publiés par Docker réservés à des sources (« port@source ») : sans
+# entrée pour un port, il n'est joignable de l'extérieur ; « * » : tous publics,
+# par conception (proxy : 80/443 ; VPN : ses protocoles authentifiés ; SFU).
+# cadvisor (8081) est ajouté par role.sh pour tous les rôles restreints.
+fidfh_docker_sources() {
+	case "$1" in
+	keycloak) echo "8080@$(fidfh_ip proxy)/32" ;;
+	frappe) echo "8080@$(fidfh_ip proxy)/32" ;;
+	drupal) echo "8080@$(fidfh_ip proxy)/32" ;;
+	sfu) echo "*" ;;
+	vpn) echo "*" ;;
+	frappe-int) echo "8080@$(fidfh_ip vpn)/32" ;;
+	drupal-int) echo "8080@$(fidfh_ip vpn)/32" ;;
+	monitoring) echo "3000@$(fidfh_ip vpn)/32 9090@$(fidfh_ip vpn)/32 9093@$(fidfh_ip vpn)/32" ;;
+	proxy) echo "*" ;;
+	esac
+}
+
+# --- .env de la pile courante ------------------------------------------------
+# Le répertoire courant est celui de la pile (/opt/fidfh/<pile>).
+env_init() {
+	[ -f .env.example ] || die ".env.example introuvable dans $(pwd)"
+	if [ ! -f .env ]; then
+		cp .env.example .env
+	fi
+	chmod 600 .env
+}
+
+env_get() { sed -n "s/^$1=//p" .env | tail -n 1; }
+
+# env_set VAR valeur : écrit la ligne, ou remplace celle qui existe. Une valeur
+# déjà valide dans le .env l'emporte sur le modèle (mise à jour sans perte).
+env_set() {
+	local nom=$1 valeur=$2
+	grep -q "^${nom}=" .env || { printf '%s=%s\n' "$nom" "$valeur" >> .env; chmod 600 .env; return 0; }
+	awk -v n="$nom" -v v="$valeur" 'index($0, n "=") == 1 { print n "=" v; next } { print }' .env > .env.nouveau
+	cat .env.nouveau > .env
+	rm -f .env.nouveau
+	chmod 600 .env
+}
+
+# env_secret VAR : tire la valeur au hasard si elle est vide ou absente. Une
+# valeur existante est conservée (les mises à jour ne cassent rien).
+env_secret() {
+	local actuelle
+	actuelle=$(env_get "$1" || true)
+	if [ -z "${actuelle:-}" ]; then
+		env_set "$1" "$(rand 24)"
+	fi
+}
+
+# Secrets partagés (jetons SSO entre autres), apportés par l'hôte dans
+# /opt/fidfh/.secrets.env (0600). Absents au premier passage.
+fidfh_secrets_partages() {
+	if [ -f /opt/fidfh/.secrets.env ]; then
+		set -a
+		# shellcheck disable=SC1091
+		. /opt/fidfh/.secrets.env
+		set +a
+	fi
+}
+
+# --- Attentes et contrôles ---------------------------------------------------
+compose_ps() { docker compose ps --format json 2>/dev/null || true; }
+
+# wait_healthy DÉLAI : attend que tous les conteneurs qui ont un point de
+# contrôle soient « healthy » et que les autres tournent. Les services
+# listés dans FIDFH_A_GARDER (services à un seul passage, qui
+# s'arrêtent normalement) sont ignorés quand ils sont sortis.
+wait_healthy() {
+	local delai=${1:-300} n=0 etat
+	while true; do
+		etat=$(compose_ps | python3 -c '
+import json, sys
+ignores = sys.argv[1].split()
+bruts = sys.stdin.read().strip()
+if not bruts:
+	print("aucun"); sys.exit()
+try:
+	donnees = json.loads(bruts)
+	if isinstance(donnees, dict):
+		donnees = [donnees]
+except json.JSONDecodeError:
+	donnees = [json.loads(ligne) for ligne in bruts.splitlines() if ligne.strip()]
+arretes = [c for c in donnees if c.get("State") != "running" and c.get("Service") not in ignores]
+pas_prets = [c for c in donnees if c.get("Health") in ("starting", "unhealthy")]
+if not donnees:
+	print("aucun")
+elif arretes or pas_prets:
+	print(",".join(sorted({c.get("Service", "?") for c in arretes + pas_prets})))
+else:
+	print("pret")
+' "${FIDFH_A_GARDER:-keycloak-config}" 2>/dev/null || echo "lecture-impossible")
+		case "$etat" in
+		pret) return 0 ;;
+		esac
+		n=$((n + 1))
+		if [ "$n" -ge $((delai / 10)) ]; then
+			echo "  conteneurs non prêts après ${delai}s : $etat" >&2
+			docker compose ps --all >&2
+			return 1
+		fi
+		sleep 10
+	done
+}
+
+# Requêtes HTTP de contrôle : la vérification TLS reste active. Si une pile
+# est servie avec une autorité privée, FIDFH_CACERT désigne son certificat
+# racine (aucun « -k » : un contrôle qui croit tout sur parole ne contrôle rien).
+requete() { curl -s -o /dev/null -m 10 ${FIDFH_CACERT:+--cacert "$FIDFH_CACERT"} "$@"; }
+
+# wait_url URL DÉLAI : attend une réponse HTTP (tout code) de l'URL.
+wait_url() {
+	local url=$1 delai=${2:-120} n=0
+	until requete "$url"; do
+		n=$((n + 1))
+		if [ "$n" -ge $((delai / 5)) ]; then
+			echo "  aucune réponse de $url après ${delai}s" >&2
+			return 1
+		fi
+		sleep 5
+	done
+}
+
+# code_http URL : code de statut d'une requête GET sans suivre les redirections.
+code_http() { curl -s -o /dev/null -m 15 ${FIDFH_CACERT:+--cacert "$FIDFH_CACERT"} -w '%{http_code}' "$1" || echo 000; }
+# entete_http URL NOM : valeur d'un en-tête de réponse (Location ; vide si absent).
+entete_http() {
+	curl -s -o /dev/null -m 15 ${FIDFH_CACERT:+--cacert "$FIDFH_CACERT"} -D - "$1" |
+		awk -v n="$2" 'tolower($1) == tolower(n ":") { sub(/\r$/, "", $2); print $2; exit }'
+}

@@ -91,13 +91,12 @@ if [ -n "${FIDFH_NET1:-}" ]; then
 	# ligne de noyau (le préseed arrive après, par le réseau) : la première
 	# carte virtio de Proxmox est ens18.
 	NET1_ARGS="netcfg/choose_interface=ens18"
+	NET1_CREATE=(--net1 "virtio,bridge=$NET1_BRIDGE")
 else
 	NET1_IP=""
 	NET1_GW=""
-	# Deux cartes : l'installateur demande laquelle configurer. Répondu sur la
-	# ligne de noyau (le préseed arrive après, par le réseau) : la première
-	# carte virtio de Proxmox est ens18.
 	NET1_ARGS=""
+	NET1_CREATE=()
 fi
 
 FIDFH_DIR=/root/fidfh
@@ -230,7 +229,7 @@ qm create "$VMID" \
 	--scsihw virtio-scsi-pci \
 	--scsi0 "local:$DISK,format=qcow2" \
 	--net0 "virtio,bridge=$BRIDGE" \
-	$( [ -n "${FIDFH_NET1:-}" ] && echo "--net1 virtio,bridge=$NET1_BRIDGE" ) \
+	"${NET1_CREATE[@]}" \
 	--serial0 socket \
 	--vga serial0 \
 	--agent 1 \

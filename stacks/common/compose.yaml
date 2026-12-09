@@ -1,0 +1,30 @@
+# Briques communes de chaque VM FIDFH : cadvisor (métriques des conteneurs).
+# Déployée par scripts/role.sh dans /opt/fidfh/common, sur toutes les VM.
+#
+#   docker compose up -d
+#
+# cadvisor écoute sur l'adresse de la VM (FIDFH_IP, écrit par install-commun.sh
+# dans .env), port 8081. Le pare-feu de la VM réserve ce port à la VM de
+# supervision (scripts/vm-hardening.sh) : il n'est pas lu par Compose ici.
+# Il a besoin de lire les groupes de contrôle et les disques des conteneurs :
+# les montages en lecture seule suffisent (documentation cadvisor, section
+# « Quick Start »), sans mode privilégié.
+
+name: fidfh-commun
+
+services:
+  cadvisor:
+    # Dernière version publiée au 2026-12-09 (releases du dépôt google/cadvisor).
+    image: gcr.io/cadvisor/cadvisor:v0.61.1
+    restart: unless-stopped
+    command:
+      - --docker_only=true
+      - --store_container_labels=false
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    ports:
+      - "${FIDFH_IP:?}:8081:8080"

@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+#
+# FIDFH — une commande par machine, à lancer en root sur l'hôte Proxmox.
+#
+#   scripts/role.sh <rôle> [test|prod] [--arriere-plan]
+#
+# Rôles : proxy keycloak frappe drupal sfu vpn frappe-int drupal-int monitoring
+#
+# Fait, dans l'ordre : crée la VM si elle manque (fabrique : Debian 13 chiffré,
+# Clevis vers le Tang de l'hôte, cloud-init), attend SSH, durcit la VM
+# (scripts/vm-hardening.sh), installe Docker et les briques communes
+# (stacks/common), copie la pile (stacks/<pile>), apporte les secrets
+# partagés, exécute install.sh puis check.sh dans la VM. Relancée, met à
+# jour sans recréer la VM.
+#
+# Ordre conseillé : keycloak et vpn d'abord (ils génèrent les secrets des
+# clients SSO des autres piles), puis les applications.
+#
+# --arriere-plan : détache le travail (il survit à une coupure de SSH) ; le
+# journal est dans /root/fidfh/logs/<rôle>-<environnement>.log.
+#
+# Aucun secret n'est affiché : ceux que génère une pile restent dans la VM
+# (son .env, 0600, disque chiffré), et les secrets partagés transitent de
+# l'hôte à la VM par SSH, sans passer par une sortie.
+
+set -euo pipefail
+
+[ "$(id -u)" = 0 ] || { echo "erreur : à lancer en root sur l'hôte Proxmox" >&2; exit 1; }
+die() { echo "erreur : $*" >&2; exit 1; }
+etape() { echo "== $(date '+%H:%M:%S') $*"; }
+
+ROLE=${1:-}
+ENV=${2:-test}
+ARRIERE=${3:-}
+[ -n "$ROLE" ] || die "usage : $0 <rôle> [test|prod] [--arriere-plan]"
+[ "$ENV" = test ] || [ "$ENV" = prod ] || die "le second argument vaut « test » ou « prod »"
+[ -z "$ARRIERE" ] || [ "$ARRIERE" = "--arriere-plan" ] || die "troisième argument inconnu : $ARRIERE"
+
+REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+FACTORY_DIR=/root/fidfh/factory
+AUTOMATION_KEY="$FACTORY_DIR/id_automation"
+KNOWN_HOSTS="$FACTORY_DIR/known_hosts"
+LOGS_DIR=/root/fidfh/logs
+SECRETS_DIR=/root/fidfh/secrets/$ENV
+
+if [ "$ARRIERE" = "--arriere-plan" ]; then
+	mkdir -p "$LOGS_DIR"
+	journal="$LOGS_DIR/$ROLE-$ENV.log"
+	setsid nohup bash "$0" "$ROLE" "$ENV" >"$journal" 2>&1 </dev/null &
+	echo "lancé en arrière-plan ($ROLE, $ENV) ; journal : $journal"
+	exit 0
+fi
+
+export FIDFH_ENV="$ENV"
+# shellcheck disable=SC1091
+. "$REPO_DIR/stacks/common/lib.sh"
+
+read -r VMID NAME BRIDGE IP CORES MEM DISK <<< "$(fidfh_params "$ROLE")"
+STACK=$(fidfh_stack "$ROLE")
+[ -f "$REPO_DIR/stacks/$STACK/install.sh" ] || die "pile « $STACK » incomplète : stacks/$STACK/install.sh manque"
+export FIDFH_ROLE="$ROLE" FIDFH_IP="$IP"
+
+# Exécute dans la VM, en root, les variables FIDFH_* transmises ; l'entrée
+# standard passe (scripts envoyés par « bash -s », archives par tar).
+vm_ssh() {
+	ssh -i "$AUTOMATION_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
+		-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN_HOSTS" \
+		"bastien@$IP" "sudo -n env FIDFH_ENV=$ENV FIDFH_ROLE=$ROLE FIDFH_IP=$IP FIDFH_PREFIX=$FIDFH_PREFIX $*"
+}
+
+# --- 1. La VM -------------------------------------------------------------------
+etape "$NAME ($ROLE, $ENV) : VM $VMID sur $IP — applications : $(fidfh_apps "$ROLE")"
+if ! qm status "$VMID" >/dev/null 2>&1; then
+	etape "VM absente : création par la fabrique (Debian 13 chiffré, ≈ 10 min)"
+	FIDFH_NET1="$(fidfh_net1 "$ROLE")" bash "$REPO_DIR/scripts/factory/vm-create.sh" \
+		"$VMID" "$NAME" "$BRIDGE" "$IP" "$CORES" "$MEM" "$DISK"
+else
+	etat=$(qm status "$VMID" | awk '{print $2}')
+	if [ "$etat" != running ]; then
+		etape "VM arrêtée : démarrage (déverrouillage par Clevis → Tang)"
+		qm start "$VMID"
+	fi
+	n=0
+	until vm_ssh true >/dev/null 2>&1; do
+		n=$((n + 1))
+		[ "$n" -lt 42 ] || die "SSH ne répond pas sur $IP après 7 min : déverrouillage ou cloud-init en cause. Console : qm terminal $VMID"
+		sleep 10
+	done
+fi
+echo "  VM joignable : SSH par clé, sudo sans mot de passe"
+
+# --- 2. Durcissement ------------------------------------------------------------
+# Pare-feu de la VM : SSH depuis l'hôte et la supervision ; node_exporter (9100)
+# depuis la supervision ; ports publiés par Docker réservés à leurs sources,
+# cadvisor (8081) compris ; « * » pour les rôles aux ports publics par conception.
+etape "Durcissement de la VM"
+DOCKER_SOURCES=$(fidfh_docker_sources "$ROLE")
+if [ "$DOCKER_SOURCES" != "*" ]; then
+	DOCKER_SOURCES="${DOCKER_SOURCES:+$DOCKER_SOURCES }8081@$(fidfh_ip monitoring)/32"
+fi
+vm_ssh "env FIDFH_SSH_FROM='$(fidfh_ssh_from "$ROLE")' FIDFH_INPUT_TCP='$(fidfh_input_tcp "$ROLE")' \
+	FIDFH_INPUT_UDP='$(fidfh_input_udp "$ROLE")' FIDFH_DOCKER_SOURCES='$DOCKER_SOURCES' bash -s" \
+	<"$REPO_DIR/scripts/vm-hardening.sh"
+
+# --- 3. Briques communes : Docker, cadvisor --------------------------------------
+etape "Docker et briques communes"
+vm_ssh "mkdir -p /opt/fidfh && chmod 700 /opt/fidfh"
+tar -C "$REPO_DIR/stacks" -cf - common "$STACK" | vm_ssh "tar -xf - -C /opt/fidfh"
+vm_ssh "bash /opt/fidfh/common/install-commun.sh"
+
+# --- 4. Secrets partagés (générés par keycloak et vpn) ---------------------------
+if ls "$SECRETS_DIR"/*.env >/dev/null 2>&1; then
+	etape "Secrets partagés apportés à la VM ($(ls "$SECRETS_DIR"/*.env | wc -l) fichier(s), non affichés)"
+	cat "$SECRETS_DIR"/*.env | vm_ssh "umask 077; cat > /opt/fidfh/.secrets.env"
+else
+	vm_ssh "rm -f /opt/fidfh/.secrets.env"
+fi
+
+# --- 5. Pile ----------------------------------------------------------------------
+etape "Installation de la pile $STACK (install.sh, dans la VM)"
+vm_ssh "bash /opt/fidfh/$STACK/install.sh"
+
+etape "Contrôles de la pile (check.sh, dans la VM)"
+vm_ssh "bash /opt/fidfh/$STACK/check.sh"
+
+# Les secrets que cette pile déclare pour les autres (clients SSO) : rapportés
+# sur l'hôte, en 0600, sans sortie. Les piles qui en ont besoin les reçoivent
+# au prochain passage (étape 4).
+if vm_ssh "test -f /opt/fidfh/.secrets-export.env"; then
+	mkdir -p "$(dirname "$SECRETS_DIR")" "$SECRETS_DIR"
+	chmod 700 "$(dirname "$SECRETS_DIR")" "$SECRETS_DIR"
+	vm_ssh "cat /opt/fidfh/.secrets-export.env" > "$SECRETS_DIR/$ROLE.env"
+	chmod 600 "$SECRETS_DIR/$ROLE.env"
+	echo "  secrets partagés déclarés par $ROLE : rapportés sur l'hôte ($SECRETS_DIR/$ROLE.env)"
+fi
+
+etape "Terminé : $NAME ($VMID, $IP) — $(fidfh_apps "$ROLE")"
+for app in $(fidfh_apps "$ROLE"); do
+	echo "  https://$(fidfh_fqdn "$app")"
+done
+echo "ROLE $ROLE $ENV : OK"
