@@ -241,7 +241,7 @@ qm set "$VMID" --delete args
 qm set "$VMID" --delete ide2 2>/dev/null || true
 qm set "$VMID" --ide2 local:cloudinit
 qm set "$VMID" \
-	--ipconfig0 "ip=$IP,gw=$GATEWAY" \
+	--ipconfig0 "ip=$IP/24,gw=$GATEWAY" \
 	--ciuser bastien \
 	--sshkeys "$KEYS_PUB" \
 	--nameserver "1.1.1.1 9.9.9.9" \
