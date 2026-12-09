@@ -16,11 +16,25 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Récupérer le dépôt (Containerfile, apps.json)
+      - name: Récupérer ce dépôt (Containerfile, apps.json)
         uses: actions/checkout@v4
 
       - name: Nom d'image en minuscules (exigence ghcr.io)
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/fidfh-frappe" >> "$GITHUB_ENV"
+
+      - name: Récupérer frappe_docker, épinglé (contexte principal)
+        uses: actions/checkout@v4
+        with:
+          repository: frappe/frappe_docker
+          ref: d2593e8384f7
+          path: frappe_docker
+
+      - name: Récupérer fidfh_sso (second contexte)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/fidfh_sso
+          ref: main
+          path: fidfh_sso
 
       - name: Buildx
         uses: docker/setup-buildx-action@v3
@@ -35,13 +49,13 @@ jobs:
       - name: Construire et pousser l'image Frappe
         uses: docker/build-push-action@v6
         with:
-          # Contexte principal : frappe_docker, épinglé par SHA (le même que la
-          # maquette validée). Le Containerfile prend resources/ dans ce contexte.
-          context: https://github.com/frappe/frappe_docker#d2593e8384f7
+          # Contexte principal : la copie locale de frappe_docker, épinglée au
+          # SHA validé avec la maquette. Le Containerfile prend resources/ ici.
+          context: ./frappe_docker
           file: ./images/frappe/Containerfile
-          # Second contexte : l'app fidfh_sso, depuis son propre dépôt.
+          # Second contexte : la copie locale de fidfh_sso.
           build-contexts: |
-            fidfh_sso=https://github.com/${{ github.repository_owner }}/fidfh_sso#main
+            fidfh_sso=./fidfh_sso
           secrets: |
             apps_json=$(cat images/frappe/apps.json)
           build-args: |
