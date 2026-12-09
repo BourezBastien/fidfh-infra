@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
-# Règle le realm et le client de Frappe dans Keycloak, à l'identique.
+# Règle le realm, ses clients, ses groupes et, en test, son utilisateur de
+# test — à l'identique à chaque exécution.
 #
-# Exécuté à chaque « docker compose up -d » par le service « keycloak-config »,
-# qui le monte dans le conteneur Keycloak. À la main :
+# Exécuté par le service « keycloak-config » à chaque « docker compose up -d »
+# (il lit le .env de la pile). À la main :
 #   docker compose exec keycloak bash /opt/keycloak/scripts/configure-realm.sh
 #
 # Il passe par kcadm.sh, l'outil d'administration de Keycloak, avec l'option
@@ -13,17 +14,22 @@
 # Sous Keycloak 26.8.2, l'option avant la commande est refusée (« Unknown
 # options »).
 #
-# Variables de l'environnement :
-#   KEYCLOAK_URL              Keycloak lui-même (défaut http://127.0.0.1:8080)
-#   KEYCLOAK_ADMIN_USERNAME    administrateur du realm master      obligatoire
-#   KEYCLOAK_ADMIN_PASSWORD    son mot de passe                     obligatoire, secret
-#   KEYCLOAK_REALM             fidfh-public
-#   KEYCLOAK_CLIENT_ID         frappe-dmz
-#   KEYCLOAK_CLIENT_SECRET     secret du client : le même que SSO_CLIENT_SECRET
-#                             côté Frappe                         obligatoire, secret
-#   KEYCLOAK_REDIRECT_URIS     tableau JSON des URI de rappel de Frappe
-#   KEYCLOAK_WEB_ORIGINS       tableau JSON (défaut ["+"] : déduit des URI)
-#   KEYCLOAK_GROUPS_MAPPER     1 (défaut) : annonce les groupes dans le claim « groups »
+# Variables d'environnement :
+#   KEYCLOAK_URL                 Keycloak lui-même (défaut http://127.0.0.1:8080)
+#   KEYCLOAK_ADMIN_USERNAME      administrateur du realm master     obligatoire
+#   KEYCLOAK_ADMIN_PASSWORD      son mot de passe                    obligatoire, secret
+#   KEYCLOAK_REALM               fidfh-public
+#   KEYCLOAK_CLIENTS             clients à régler, séparés par des espaces
+#                                (ex. « frappe_public drupal_extranet ») ; le nom
+#                                sert d'identifiant de client
+#   CLIENT_<nom>_SECRET          secret du client <nom>              obligatoire, secret
+#   CLIENT_<nom>_REDIRECT_URIS   tableau JSON des URI de rappel       obligatoire
+#   CLIENT_<nom>_WEB_ORIGINS     tableau JSON (défaut ["+"] : déduit des URI)
+#   KEYCLOAK_GROUPS              groupes à créer s'ils manquent (ex. « lms-student formations »)
+#   KEYCLOAK_TEST_USERNAME       si non vide : utilisateur de test à créer
+#   KEYCLOAK_TEST_PASSWORD       son mot de passe (secret)
+#   KEYCLOAK_TEST_EMAIL          son adresse (défaut : <nom>@fidfh.org)
+#   KEYCLOAK_TEST_GROUPS         ses groupes, par chemin (ex. « /lms-student /formations »)
 #
 # Le script n'affiche aucun secret. Le fichier de session, qui contient un
 # jeton d'administration, est effacé à la fin.
@@ -34,9 +40,6 @@ set -euo pipefail
 # simples guillemets, sinon bash les retire (« [+] » n'est pas du JSON).
 KEYCLOAK_URL=${KEYCLOAK_URL:-http://127.0.0.1:8080}
 KEYCLOAK_REALM=${KEYCLOAK_REALM:-fidfh-public}
-KEYCLOAK_CLIENT_ID=${KEYCLOAK_CLIENT_ID:-frappe-dmz}
-KEYCLOAK_WEB_ORIGINS=${KEYCLOAK_WEB_ORIGINS:-'["+"]'}
-KEYCLOAK_GROUPS_MAPPER=${KEYCLOAK_GROUPS_MAPPER:-1}
 KCADM=/opt/keycloak/bin/kcadm.sh
 SESSION_FILE=/tmp/kcadm.config
 
@@ -45,16 +48,16 @@ die() {
 	exit 1
 }
 
-for variable in KEYCLOAK_ADMIN_USERNAME KEYCLOAK_ADMIN_PASSWORD KEYCLOAK_CLIENT_SECRET KEYCLOAK_REDIRECT_URIS; do
+for variable in KEYCLOAK_ADMIN_USERNAME KEYCLOAK_ADMIN_PASSWORD; do
 	[ -n "${!variable:-}" ] || die "$variable absent de l'environnement"
 done
-[[ $KEYCLOAK_REDIRECT_URIS == \[*\] ]] || die "KEYCLOAK_REDIRECT_URIS : tableau JSON attendu"
+[ -n "${KEYCLOAK_CLIENTS:-}" ] || die "KEYCLOAK_CLIENTS absent de l'environnement"
 
 trap 'rm -f "$SESSION_FILE"' EXIT
 kc() {
-	local command=$1
+	local commande=$1
 	shift
-	"$KCADM" "$command" "$@" --config "$SESSION_FILE"
+	"$KCADM" "$commande" "$@" --config "$SESSION_FILE"
 }
 
 kc config credentials --server "$KEYCLOAK_URL" --realm master \
@@ -64,7 +67,7 @@ kc config credentials --server "$KEYCLOAK_URL" --realm master \
 # Créé s'il manque, avec ses réglages de sécurité ; les autres réglages d'un
 # realm existant ne sont pas touchés.
 
-if kc get "realms/$KEYCLOAK_REALM" --fields id >/dev/null 2>&1; then
+if kc get "realms/$KEYCLOAK_REALM" --fields id 2>/dev/null | /usr/bin/grep -q '"id"'; then
 	echo "realm $KEYCLOAK_REALM : existe"
 else
 	kc create realms \
@@ -77,67 +80,130 @@ else
 	echo "realm $KEYCLOAK_REALM : créé"
 fi
 
-# --- client ------------------------------------------------------------------
-# Créé ou remis aux valeurs attendues : deux exécutions donnent le même client.
+UUID_MODELE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+
 # kcadm n'a pas de sortie exploitable en CSV sous 26.8.2. Une requête à un seul
 # champ répond « [ { "id" : "…" } ] », un objet par ligne trouvée ; quand rien
-# ne correspond, elle répond vide et sort en erreur. Un identifiant Keycloak
-# est un UUID.
-
-UUID_PATTERN='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-
-client_uuid() {
-	# Réponse vide : c'est le cas « client à créer », pas une panne.
-	{ kc get clients -r "$KEYCLOAK_REALM" -q "clientId=$KEYCLOAK_CLIENT_ID" --fields id 2>/dev/null || true; } |
-		/usr/bin/grep -oE "$UUID_PATTERN" | head -n 1 || true
+# ne correspond, elle répond vide et sort en erreur : c'est le cas « à créer ».
+trouver_uuid() {
+	local requete=$1 filtre=$2
+	{ kc get "$requete" -r "$KEYCLOAK_REALM" -q "$filtre" --fields id 2>/dev/null || true; } |
+		/usr/bin/grep -oE "$UUID_MODELE" | head -n 1 || true
 }
 
-settings=(
-	-s "clientId=$KEYCLOAK_CLIENT_ID"
-	-s enabled=true
-	-s publicClient=false
-	-s clientAuthenticatorType=client-secret
-	-s "secret=$KEYCLOAK_CLIENT_SECRET"
-	-s standardFlowEnabled=true
-	-s implicitFlowEnabled=false
-	-s directAccessGrantsEnabled=false
-	-s fullScopeAllowed=false
-	-s "redirectUris=$KEYCLOAK_REDIRECT_URIS"
-	-s "webOrigins=$KEYCLOAK_WEB_ORIGINS"
-)
+# --- clients -----------------------------------------------------------------
+# Créés ou remis aux valeurs attendues : deux exécutions donnent le même client.
+regler_client() {
+	local nom=$1 secret uris origines uuid mappers
+	secret=$(printenv "CLIENT_${nom}_SECRET" || true)
+	uris=$(printenv "CLIENT_${nom}_REDIRECT_URIS" || true)
+	origines=$(printenv "CLIENT_${nom}_WEB_ORIGINS" || true)
+	[ -n "$secret" ] && [ -n "$uris" ] || die "CLIENT_${nom}_SECRET et CLIENT_${nom}_REDIRECT_URIS sont requis"
+	[[ $uris == \[*\] ]] || die "CLIENT_${nom}_REDIRECT_URIS : tableau JSON attendu"
+	[ -n "$origines" ] || origines='["+"]'
 
-UUID=$(client_uuid)
-if [ -z "$UUID" ]; then
-	kc create clients -r "$KEYCLOAK_REALM" "${settings[@]}"
-	UUID=$(client_uuid)
-	echo "client $KEYCLOAK_CLIENT_ID : créé"
-else
-	kc update "clients/$UUID" -r "$KEYCLOAK_REALM" "${settings[@]}"
-	echo "client $KEYCLOAK_CLIENT_ID : remis aux valeurs attendues"
-fi
-[ -n "$UUID" ] || die "client $KEYCLOAK_CLIENT_ID introuvable après son écriture"
+	# La valeur d'un « -s » passe en argument du processus : elle n'est jamais
+	# affichée par le script.
+	local reglages=(
+		-s "clientId=$nom"
+		-s enabled=true
+		-s publicClient=false
+		-s clientAuthenticatorType=client-secret
+		-s "secret=$secret"
+		-s standardFlowEnabled=true
+		-s implicitFlowEnabled=false
+		-s directAccessGrantsEnabled=false
+		-s fullScopeAllowed=false
+		-s "redirectUris=$uris"
+		-s "webOrigins=$origines"
+	)
 
-# --- groupes -----------------------------------------------------------------
-# Frappe lit les groupes dans la réponse de userinfo : il faut un mapper du
-# client qui les y annonce, sous le nom « groups » et sans le chemin complet.
-
-if [ "$KEYCLOAK_GROUPS_MAPPER" = "1" ]; then
-	# Aucun mapper encore : grep ne trouve rien et sort en erreur, c'est attendu.
-	MAPPERS=$({ kc get "clients/$UUID/protocol-mappers/models" -r "$KEYCLOAK_REALM" --fields name || true; } |
-		/usr/bin/grep -oE '"name" : "[^"]*"' | cut -d'"' -f4 | paste -sd, - || true)
-	if [[ ",$MAPPERS," == *",groups,"* ]]; then
-		echo "mapper groups : présent"
+	uuid=$(trouver_uuid clients "clientId=$nom")
+	if [ -z "$uuid" ]; then
+		kc create clients -r "$KEYCLOAK_REALM" "${reglages[@]}" >/dev/null
+		uuid=$(trouver_uuid clients "clientId=$nom")
+		echo "client $nom : créé"
 	else
-		kc create "clients/$UUID/protocol-mappers/models" -r "$KEYCLOAK_REALM" \
+		kc update "clients/$uuid" -r "$KEYCLOAK_REALM" "${reglages[@]}" >/dev/null
+		echo "client $nom : remis aux valeurs attendues"
+	fi
+	[ -n "$uuid" ] || die "client $nom introuvable après son écriture"
+
+	# Les applications lisent les groupes dans la réponse de userinfo : un
+	# mapper du client les y annonce, sous le nom « groups » et sans le chemin.
+	mappers=$({ kc get "clients/$uuid/protocol-mappers/models" -r "$KEYCLOAK_REALM" --fields name 2>/dev/null || true; } |
+		/usr/bin/grep -oE '"name" : "[^"]*"' | cut -d'"' -f4 | paste -sd, - || true)
+	if [[ ",$mappers," == *",groups,"* ]]; then
+		echo "  mapper groups : présent"
+	else
+		kc create "clients/$uuid/protocol-mappers/models" -r "$KEYCLOAK_REALM" \
 			-s name=groups \
 			-s protocol=openid-connect \
 			-s protocolMapper=oidc-group-membership-mapper \
-			-s 'config={"claim.name": "groups", "full.path": "false", "userinfo.token.claim": "true", "id.token.claim": "true", "access.token.claim": "true"}'
-		echo "mapper groups : créé"
+			-s 'config={"claim.name": "groups", "full.path": "false", "userinfo.token.claim": "true", "id.token.claim": "true", "access.token.claim": "true"}' >/dev/null
+		echo "  mapper groups : créé"
 	fi
+}
+
+for client in $KEYCLOAK_CLIENTS; do
+	regler_client "$client"
+done
+
+# --- groupes -----------------------------------------------------------------
+groupe_id() {
+	local nom=$1 trouve
+	trouve=$(trouver_uuid groups "search=$nom")
+	[ -n "$trouve" ] || return 0
+	# La recherche approchée : on vérifie le nom exact.
+	if kc get "groups/$trouve" -r "$KEYCLOAK_REALM" --fields name 2>/dev/null |
+		/usr/bin/grep -q "\"name\" : \"$nom\""; then
+		echo "$trouve"
+	fi
+	return 0
+}
+
+for groupe in ${KEYCLOAK_GROUPS:-}; do
+	if [ -n "$(groupe_id "$groupe")" ]; then
+		echo "groupe $groupe : existe"
+	else
+		kc create groups -r "$KEYCLOAK_REALM" -s "name=$groupe" >/dev/null
+		echo "groupe $groupe : créé"
+	fi
+done
+
+# --- utilisateur de test (environnement de test seulement) -------------------
+if [ -n "${KEYCLOAK_TEST_USERNAME:-}" ]; then
+	utilisateur=$KEYCLOAK_TEST_USERNAME
+	[ -n "${KEYCLOAK_TEST_PASSWORD:-}" ] || die "KEYCLOAK_TEST_PASSWORD requis pour $utilisateur"
+	mel=${KEYCLOAK_TEST_EMAIL:-}
+	[ -n "$mel" ] || mel="$utilisateur@fidfh.org"
+	uuid=$(trouver_uuid users "username=$utilisateur")
+	if [ -z "$uuid" ]; then
+		kc create users -r "$KEYCLOAK_REALM" \
+			-s "username=$utilisateur" \
+			-s enabled=true \
+			-s emailVerified=true \
+			-s firstName=Test \
+			-s lastName=Fidfh \
+			-s "email=$mel" >/dev/null
+		uuid=$(trouver_uuid users "username=$utilisateur")
+		echo "utilisateur de test $utilisateur : créé"
+	else
+		echo "utilisateur de test $utilisateur : existe"
+	fi
+	[ -n "$uuid" ] || die "utilisateur $utilisateur introuvable après son écriture"
+	kc set-password -r "$KEYCLOAK_REALM" --username "$utilisateur" --password "$KEYCLOAK_TEST_PASSWORD" >/dev/null
+	for chemin in ${KEYCLOAK_TEST_GROUPS:-}; do
+		id=$(groupe_id "${chemin#/}")
+		[ -n "$id" ] || die "groupe $chemin introuvable"
+		# Déjà membre : la réponse d'erreur est attendue.
+		kc add-element "users/$uuid/groups" -r "$KEYCLOAK_REALM" --value "$id" >/dev/null 2>&1 || true
+	done
+	echo "  mot de passe posé, groupes : ${KEYCLOAK_TEST_GROUPS:-aucun}"
 fi
 
 # --- contrôle ----------------------------------------------------------------
-
-kc get "clients/$UUID" -r "$KEYCLOAK_REALM" \
-	--fields clientId,publicClient,standardFlowEnabled,implicitFlowEnabled,directAccessGrantsEnabled,redirectUris
+for client in $KEYCLOAK_CLIENTS; do
+	kc get "clients/$(trouver_uuid clients "clientId=$client")" -r "$KEYCLOAK_REALM" \
+		--fields clientId,publicClient,standardFlowEnabled,redirectUris
+done

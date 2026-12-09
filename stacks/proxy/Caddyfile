@@ -1,0 +1,97 @@
+# Proxy de la DMZ — inverseur de proxy de tous les noms publics.
+#
+# Un seul bloc, un certificat joker (*.fidfh.org) demandé par DNS-01 auprès de
+# Cloudflare : il vaut pour les noms proxifiés par Cloudflare comme pour les
+# autres, et pour les noms de test comme pour ceux de production. Les noms,
+# adresses en amont et plages viennent de .env (modèle : .env.example), écrit
+# par install.sh.
+#
+# Adresses des visiteurs. Caddy les calcule une seule fois, pour tous : il ne
+# croit CF-Connecting-IP et X-Forwarded-For que venant d'un proxy déclaré
+# (plages de Cloudflare), et envoie à l'application cette adresse seule, dans
+# X-Forwarded-For. {client_ip} est le nom court de cette adresse (Caddy ≥ 2.10).
+#
+# Ordre des directives. Caddy range respond avant reverse_proxy : « refuser,
+# puis servir » s'écrit sur la refus, par un filtre nommé.
+#
+# Contrôle avant mise en service :
+#   docker compose run --rm caddy caddy validate --config /etc/caddy/Caddyfile
+
+{
+	servers {
+		trusted_proxies static {$CLOUDFLARE_RANGES}
+		client_ip_headers CF-Connecting-IP X-Forwarded-For
+	}
+}
+
+*.fidfh.org {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+
+	# Hors Cloudflare et hors réseaux internes : refusé. Les piles rappellent
+	# leur émetteur SSO par son nom public (depuis la DMZ), d'où les réseaux
+	# internes ; un accès direct à l'adresse IP avec un nom falsifié tombe ici.
+	@hors_cloudflare not client_ip {$CLOUDFLARE_RANGES} {$RESEAUX_INTERNES}
+
+	# --- Keycloak Public ------------------------------------------------------
+	# Keycloak lit X-Forwarded-For et n'en croit que la dernière adresse qui ne
+	# soit pas un proxy déclaré (KC_PROXY_TRUSTED_ADDRESSES : ce proxy, seul).
+	@keycloak host {$FQDN_ID}
+	handle @keycloak {
+		respond @hors_cloudflare 403
+		# Console d'administration : refusée hors de certaines adresses (le VPN).
+		@admin path /admin /admin/* /realms/master/*
+		handle @admin {
+			@refuse not client_ip {$KEYCLOAK_ADMIN_CIDRS}
+			respond @refuse 403
+			reverse_proxy {$KEYCLOAK_UPSTREAM} {
+				header_up X-Forwarded-For {client_ip}
+			}
+		}
+		reverse_proxy {$KEYCLOAK_UPSTREAM} {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# --- Extranet (Open Intranet) ---------------------------------------------
+	# L'hôte Host intact sert à Drupal à connaître son adresse publique.
+	@extranet host {$FQDN_EXTRANET}
+	handle @extranet {
+		respond @hors_cloudflare 403
+		reverse_proxy {$DRUPAL_UPSTREAM} {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# --- Formations, chat, visio : la pile Frappe ------------------------------
+	# Un site Frappe par nom : l'en-tête Host intact sert au nginx Frappe à
+	# choisir le site. Son nginx adopte l'adresse reçue ici.
+	@frappe host {$FQDN_FORMATIONS} {$FQDN_CHAT} {$FQDN_VISIO}
+	handle @frappe {
+		respond @hors_cloudflare 403
+		reverse_proxy {$FRAPPE_UPSTREAM} {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# --- VPN (NetBird, Keycloak Interne) ---------------------------------------
+	# Nom à enregistrement DNS direct : joignable de partout, sans passer par
+	# Cloudflare. Tout le nom va à l'inverseur de la VM VPN, en HTTP/2 en clair
+	# (NetBird parle gRPC de bout en bout) ; lui seul répartit les chemins.
+	@vpn host {$FQDN_VPN}
+	handle @vpn {
+		reverse_proxy h2c://{$VPN_UPSTREAM} {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
+	}
+
+	# Tout autre nom sous le joker : rien.
+	handle {
+		respond 404
+	}
+}
+
+# Port 80 : Caddy redirige lui-même chaque requête HTTP vers HTTPS pour les
+# noms de ces sites (HTTPS automatique) ; aucun réglage à écrire ici.

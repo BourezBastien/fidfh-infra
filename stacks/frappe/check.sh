@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#
+# Pile Frappe — contrôles, en root DANS la VM (rôles « frappe » et
+# « frappe-int »), sans rien modifier. Sort en erreur si un contrôle échoue.
+
+. /opt/fidfh/common/lib.sh
+
+arretes=$(compose_ps | python3 -c '
+import json, sys
+bruts = sys.stdin.read().strip()
+try:
+	d = json.loads(bruts)
+	d = [d] if isinstance(d, dict) else d
+except json.JSONDecodeError:
+	d = [json.loads(l) for l in bruts.splitlines() if l.strip()]
+print(",".join(sorted(c.get("Service", "?") for c in d if c.get("State") != "running" and c.get("Service") != "configurator")))
+' 2>/dev/null)
+[ -z "$arretes" ] && ok "conteneurs en cours d exécution" || ko "conteneurs arrêtés : $arretes"
+
+if [ "$FIDFH_ROLE" = frappe-int ]; then
+	SITES=("$(fidfh_fqdn suite)|suite")
+else
+	SITES=("$(fidfh_fqdn formations)|lms" "$(fidfh_fqdn chat)|raven" "$(fidfh_fqdn visio)|suite")
+fi
+for entree in "${SITES[@]}"; do
+	nom=${entree%%|*}
+	app=${entree#*|}
+	docker compose exec -T backend test -d "sites/$nom" &&
+		ok "$nom : site présent" || { ko "$nom : site absent"; continue; }
+	installe=$(docker compose exec -T backend bench --site "$nom" execute frappe.db.exists \
+		--kwargs "{\"dt\": \"Installed Application\", \"dn\": \"$app\"}" 2>/dev/null | tail -n 1 | tr -d '[:space:]')
+	[ -n "$installe" ] && ok "$nom : application $app installée" || ko "$nom : application $app absente"
+	reponse=$(curl -s -o /dev/null -m 30 -D - -H "Host: $nom" -H "X-Forwarded-Proto: https" "http://$FIDFH_IP:8080/")
+	code=$(head -n 1 <<< "$reponse" | tr -d '\r' | awk '{print $2}')
+	ou=$(awk 'tolower($1) == "location:" { print $2; exit }' <<< "$reponse" | tr -d '\r')
+	if [ "$code" = 302 ] && [[ $ou == https://*keycloak* || $ou == https://*/realms/* ]]; then
+		ok "$nom : non connecté → Keycloak"
+	else
+		ko "$nom : le visiteur non connecté n est pas renvoyé vers Keycloak (code $code, location « $ou »)"
+	fi
+	motdepasse=$(docker compose exec -T backend bench --site "$nom" execute frappe.db.get_single_value \
+		--kwargs '{"doctype": "System Settings", "fieldname": "disable_user_pass_login"}' 2>/dev/null | tail -n 1 | tr -d '[:space:]')
+	[ "$motdepasse" = 1 ] && ok "$nom : connexion par mot de passe fermée" || ko "$nom : connexion par mot de passe ouverte"
+done
+fidfh_resume

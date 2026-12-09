@@ -1,23 +1,34 @@
-# Maquette « Zone DMZ » telle qu'elle tourne en production : derrière le Caddy
-# de la DMZ, sans Traefik.
+# Pile Frappe derrière l'inverseur de proxy de sa zone, sans Traefik.
 #
-# À utiliser avec compose.yaml, jamais seul, sur la VM Frappe (10.30.0.20) :
-#   docker compose -f compose.yaml -f compose.caddy.yaml up -d
+# À utiliser avec compose.yaml, jamais seul (rôles « frappe » et « frappe-int »,
+# déployés par scripts/role.sh ; COMPOSE_FILE est écrit dans .env) :
+#   docker compose up -d
 #
-# Rien d'autre ne change : même image, même volume `sites`, mêmes variables
-# (.env), même script create-client-site.sh. Deux réglages dans .env :
-#   FRAPPE_BIND_ADDRESS   adresse de la VM dans la DMZ   (ex. 10.30.0.20)
-#   UPSTREAM_REAL_IP_ADDRESS   adresse du Caddy          (ex. 10.30.0.2)
+# Rien d'autre ne change : même image, même volume « sites », mêmes variables
+# (.env), même script create-site.sh. Les réglages de .env, écrits par
+# install.sh :
+#   FRAPPE_BIND_ADDRESS        adresse de la VM dans sa zone
+#   UPSTREAM_REAL_IP_ADDRESS   adresse de l'inverseur de proxy
+#   KEYCLOAK_HOST, PROXY_IP    le fournisseur d'identité, joint par son nom
+#                              public sans sortir sur Internet
 #
-# Le TLS est terminé par le Caddy. Le nginx Frappe reçoit ses connexions en
+# Le TLS est terminé par l'inverseur. Le nginx Frappe reçoit ses connexions en
 # HTTP, sur l'adresse de la VM : le pare-feu ne laisse arriver son port que
-# depuis le Caddy. L'en-tête Host arrive intact : c'est lui qui choisit le site.
+# depuis l'inverseur. L'en-tête Host arrive intact : c'est lui qui choisit le
+# site.
 
 services:
   proxy:
     # Le routeur local de la maquette reste défini, mais sous un profil qui
     # n'est jamais activé : il ne démarre pas.
     profiles: ["traefik-local"]
+
+  backend:
+    extra_hosts:
+      # Le conteneur backend appelle l'émetteur SSO par son nom public (jeton,
+      # userinfo). Le nom est résolu vers l'inverseur de proxy de la zone : le
+      # trajet reste interne, sans dépendre du DNS public ni de Cloudflare.
+      - "${KEYCLOAK_HOST:?}:${PROXY_IP:?}"
 
   frontend:
     ports:

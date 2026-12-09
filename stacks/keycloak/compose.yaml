@@ -89,18 +89,15 @@ services:
 
   keycloak-config:
     <<: *keycloak-image
-    # Un seul passage à chaque « up » : il règle, puis s'arrête.
+    # Un seul passage à chaque « up » : il règle, puis s'arrête. Il lit tout le
+    # .env (clients, groupes, utilisateur de test) : le script configure-realm.sh
+    # y trouve CLIENT_<nom>_SECRET et CLIENT_<nom>_REDIRECT_URIS pour chaque
+    # client de KEYCLOAK_CLIENTS.
     entrypoint: ["bash", "/opt/keycloak/scripts/configure-realm.sh"]
     restart: "no"
+    env_file: .env
     environment:
       KEYCLOAK_URL: http://keycloak:8080
-      KEYCLOAK_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME}
-      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
-      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-fidfh-public}
-      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-frappe-dmz}
-      # Le même secret que SSO_CLIENT_SECRET côté Frappe (.env de la pile LMS).
-      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?}
-      KEYCLOAK_REDIRECT_URIS: ${KEYCLOAK_REDIRECT_URIS:?}
     depends_on:
       keycloak:
         condition: service_healthy

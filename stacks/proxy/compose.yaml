@@ -1,0 +1,37 @@
+# Proxy de la DMZ : inverseur de proxy de tous les noms publics.
+# Rôle « proxy » (VM 10.30.0.101 en test), déployé par scripts/role.sh.
+#
+#   docker compose up -d
+#   docker compose logs caddy            émission du certificat joker
+#
+# L'image est Caddy 2.11 plus le module DNS Cloudflare (images/caddy) : le
+# certificat joker *.fidfh.org est demandé par DNS-01, valable pour les noms
+# proxifiés par Cloudflare comme pour les autres. Paramètres : .env
+# (modèle : .env.example), écrit par install.sh.
+
+name: fidfh-proxy
+
+services:
+  caddy:
+    image: ${CADDY_IMAGE:?}
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    healthcheck:
+      # API d'administration de Caddy, sur la boucle locale du conteneur.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      start_period: 20s
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  caddy_data:
+  caddy_config:
