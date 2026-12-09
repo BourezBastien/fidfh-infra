@@ -133,6 +133,7 @@ sed -e "s|@HOSTNAME@|$NAME|g" \
 	-e "s|@GW@|$GATEWAY|g" \
 	-e "s|@PASSPHRASE@|$PASSPHRASE|g" \
 	-e "s|@BASTIEN_HASH@|$BASTIEN_HASH|g" \
+	-e "s|@TANG_URL@|$TANG_URL|g" \
 	"$TEMPLATE" > "$PRESEED"
 chmod 600 "$PRESEED"
 
@@ -167,7 +168,7 @@ qm create "$VMID" \
 # de la VM (pmxcfs). Toutes les valeurs ont été contraintes par les validations
 # ci-dessus ; le contenu ne peut contenir que leurs alphabets sûrs.
 cat >> "/etc/pve/qemu-server/$VMID.conf" <<EOF
-args: -kernel $FACTORY_DIR/linux -initrd $FACTORY_DIR/initrd.gz -append 'auto=true priority=critical console=ttyS0,115200n8 netcfg/disable_dhcp=true netcfg/get_ipaddress=$IP netcfg/get_netmask=255.255.255.0 netcfg/get_gateway=$GATEWAY netcfg/get_nameservers=1.1.1.1 netcfg/confirm_static=true url=http://$GATEWAY:$SERVE_PORT/preseed-$VMID.cfg'
+args: -kernel $FACTORY_DIR/linux -initrd $FACTORY_DIR/initrd.gz -append 'priority=critical auto-install/enable=true debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=fr console=ttyS0,115200n8 netcfg/disable_dhcp=true netcfg/get_ipaddress=$IP netcfg/get_netmask=255.255.255.0 netcfg/get_gateway=$GATEWAY netcfg/get_nameservers=1.1.1.1 netcfg/confirm_static=true url=http://$GATEWAY:$SERVE_PORT/preseed-$VMID.cfg'
 EOF
 
 etape "Installation Debian (préseed crypto + Clevis) ; la VM s'éteint à la fin"
