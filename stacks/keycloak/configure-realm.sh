@@ -67,7 +67,9 @@ kc config credentials --server "$KEYCLOAK_URL" --realm master \
 # Créé s'il manque, avec ses réglages de sécurité ; les autres réglages d'un
 # realm existant ne sont pas touchés.
 
-if kc get "realms/$KEYCLOAK_REALM" --fields id 2>/dev/null | /usr/bin/grep -q '"id"'; then
+# Sortie capturée, pas de tube : sous « pipefail », un « cmd | grep -q » qui
+# trouve tôt sa ligne ferme le tube et fait échouer la commande (SIGPIPE).
+if /usr/bin/grep -q '"id"' <<< "$(kc get "realms/$KEYCLOAK_REALM" --fields id 2>/dev/null || true)"; then
 	echo "realm $KEYCLOAK_REALM : existe"
 else
 	kc create realms \

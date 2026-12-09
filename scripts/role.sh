@@ -62,6 +62,12 @@ export FIDFH_ROLE="$ROLE" FIDFH_IP="$IP"
 
 # Exécute dans la VM, en root, les variables FIDFH_* transmises ; l'entrée
 # standard passe (scripts envoyés par « bash -s », archives par tar).
+# Un seul argument commande : seul ce qui suit « sudo » tourne en root. Plusieurs
+# commandes, des redirections, « && », « ; », « || » vont dans « sh -c '…' » :
+# posés à côté, ils seraient lus par le shell de « bastien », hors sudo (un
+# « cd » n'est pas une commande pour sudo ; un « && chmod » s'exécuterait sans
+# droit). « cd dossier ; bash script.sh » passe : « cd » est fait par le shell,
+# sudo conserve le dossier courant.
 vm_ssh() {
 	ssh -i "$AUTOMATION_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
 		-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN_HOSTS" \
@@ -90,8 +96,7 @@ fi
 echo "  VM joignable : SSH par clé, sudo sans mot de passe"
 # Au premier démarrage, cloud-init puis les mises à jour automatiques peuvent
 # encore tenir les verrous d'apt : on les attend plutôt que d'échouer dessus.
-vm_ssh "timeout 420 cloud-init status --wait >/dev/null 2>&1 || true; \
-	timeout 600 apt-get -qq -o DPkg::Lock::Timeout=540 update >/dev/null 2>&1 || true"
+vm_ssh "sh -c 'timeout 420 cloud-init status --wait >/dev/null 2>&1 || true; timeout 600 apt-get -qq -o DPkg::Lock::Timeout=540 update >/dev/null 2>&1 || true'"
 
 # --- 2. Durcissement ------------------------------------------------------------
 # Pare-feu de la VM : SSH depuis l'hôte et la supervision ; node_exporter (9100)
@@ -105,15 +110,24 @@ fi
 vm_ssh "env FIDFH_SSH_FROM='$(fidfh_ssh_from "$ROLE")' FIDFH_INPUT_TCP='$(fidfh_input_tcp "$ROLE")' \
 	FIDFH_INPUT_UDP='$(fidfh_input_udp "$ROLE")' FIDFH_DOCKER_SOURCES='$DOCKER_SOURCES' bash -s" \
 	<"$REPO_DIR/scripts/vm-hardening.sh"
+echo "  pare-feu, sshd par clé, fail2ban, CrowdSec, node_exporter : appliqués"
 
 # --- 3. Briques communes : Docker, cadvisor --------------------------------------
 etape "Docker et briques communes"
-vm_ssh "mkdir -p /opt/fidfh && chmod 700 /opt/fidfh"
+vm_ssh "sh -c 'mkdir -p /opt/fidfh && chmod 700 /opt/fidfh'"
 tar -C "$REPO_DIR/stacks" -cf - common "$STACK" | vm_ssh "tar -xf - -C /opt/fidfh"
-vm_ssh "cd /opt/fidfh/common && bash install-commun.sh"
+vm_ssh "cd /opt/fidfh/common; bash install-commun.sh"
 
-# --- 4. Secrets partagés (générés par keycloak et vpn) ---------------------------
-# --- Faisceau de confiance --------------------------------------------------------
+# --- 4. Secrets partagés et faisceau de confiance ---------------------------------
+# Les secrets que d'autres piles ont déclarés (clients SSO) sont apportés de
+# l'hôte dans /opt/fidfh/.secrets.env (0600) par l'entrée standard de SSH.
+if ls "$SECRETS_DIR"/*.env >/dev/null 2>&1; then
+	etape "Secrets partagés apportés à la VM ($(ls "$SECRETS_DIR"/*.env | wc -l) fichier(s), non affichés)"
+	vm_ssh "sh -c 'umask 077; cat > /opt/fidfh/.secrets.env'" < <(cat "$SECRETS_DIR"/*.env)
+else
+	vm_ssh "rm -f /opt/fidfh/.secrets.env"
+fi
+
 # Sans jeton Cloudflare, les piles « proxy » et « vpn » servent un TLS émis par
 # une autorité locale de Caddy. Chacune écrit sa racine dans
 # /opt/fidfh/common/ca-root.crt de sa VM ; role.sh la relève, puis compose un
@@ -144,26 +158,21 @@ composer_faisceau() {
 # Le faisceau est apporté à chaque VM dès qu'il a été composé (après le premier
 # passage d'une pile à autorité locale). Avant cela, le fichier vaut les
 # autorités publiques du système de la VM : il existe toujours, car des
-# conteneurs le montent.
+# conteneurs le montent. Il est écrasé sur place : un conteneur qui le monte
+# voit le contenu nouveau (un fichier recréé lui laisserait l'ancien).
 apporter_faisceau() {
 	if [ -f "$SECRETS_DIR/ca-bundle.crt" ]; then
-		vm_ssh "mkdir -p /opt/fidfh/common && cat > /opt/fidfh/common/ca-root.crt" < "$SECRETS_DIR/ca-bundle.crt"
+		vm_ssh "sh -c 'mkdir -p /opt/fidfh/common; [ ! -d /opt/fidfh/common/ca-root.crt ] || rm -rf /opt/fidfh/common/ca-root.crt; umask 022; cat > /opt/fidfh/common/ca-root.crt'" \
+			< "$SECRETS_DIR/ca-bundle.crt"
 	else
-		vm_ssh "mkdir -p /opt/fidfh/common; [ -f /opt/fidfh/common/ca-root.crt ] || { rm -rf /opt/fidfh/common/ca-root.crt; cp /etc/ssl/certs/ca-certificates.crt /opt/fidfh/common/ca-root.crt; }"
+		vm_ssh "sh -c 'mkdir -p /opt/fidfh/common; [ -f /opt/fidfh/common/ca-root.crt ] || { rm -rf /opt/fidfh/common/ca-root.crt; cp /etc/ssl/certs/ca-certificates.crt /opt/fidfh/common/ca-root.crt; }'"
 	fi
 }
-
-if ls "$SECRETS_DIR"/*.env >/dev/null 2>&1; then
-	etape "Secrets partagés apportés à la VM ($(ls "$SECRETS_DIR"/*.env | wc -l) fichier(s), non affichés)"
-	cat "$SECRETS_DIR"/*.env | vm_ssh "umask 077; cat > /opt/fidfh/.secrets.env"
-else
-	vm_ssh "rm -f /opt/fidfh/.secrets.env"
-fi
 apporter_faisceau
 
 # --- 5. Pile ----------------------------------------------------------------------
 etape "Installation de la pile $STACK (install.sh, dans la VM)"
-vm_ssh "cd /opt/fidfh/$STACK && bash install.sh"
+vm_ssh "cd /opt/fidfh/$STACK; bash install.sh"
 
 # Racine de l'autorité locale de cette pile, s'il y en a une : relevée avant
 # les contrôles, le faisceau recomposé, puis rapporté à la VM. Les contrôles
@@ -174,7 +183,7 @@ composer_faisceau
 apporter_faisceau
 
 etape "Contrôles de la pile (check.sh, dans la VM)"
-vm_ssh "cd /opt/fidfh/$STACK && bash check.sh"
+vm_ssh "cd /opt/fidfh/$STACK; bash check.sh"
 
 # Les secrets que cette pile déclare pour les autres (clients SSO) : rapportés
 # sur l'hôte, en 0600, sans sortie. Les piles qui en ont besoin les reçoivent

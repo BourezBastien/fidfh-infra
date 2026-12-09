@@ -140,7 +140,8 @@ CONNEXION="http://$IP:3000/login"
 # page elle-même quand la connexion automatique est faite côté navigateur.
 code=$(code_http "$CONNEXION")
 if [ "$code" = 200 ]; then
-	if curl -s -m 15 "$CONNEXION" | /usr/bin/grep -q 'generic_oauth'; then
+	page_connexion=$(curl -s -m 15 "$CONNEXION" || true)
+	if /usr/bin/grep -q 'generic_oauth' <<< "$page_connexion"; then
 		ok "la page de connexion mène à la connexion unique ($code, connexion automatique dans la page)"
 	else
 		ko "la page de connexion ne mène pas à la connexion unique ($code, sans renvoi vers generic_oauth)"

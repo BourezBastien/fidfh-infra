@@ -88,7 +88,7 @@ if [ -n "$cle" ] && [ "$NOUVELLE" = false ]; then
 else
 	RETOUR=$(api GET /setup-keys)
 	[ "$API_CODE" = "200" ] || die "lecture des clés de mise en route : code ${API_CODE}"
-	if printf '%s' "$RETOUR" | /usr/bin/grep -q "\"name\":\"${NOM_CLE}\""; then
+	if /usr/bin/grep -q "\"name\":\"${NOM_CLE}\"" <<< "$RETOUR"; then
 		# L'API ne redonne jamais la valeur d'une clé déjà créée.
 		read -r -s -p "Une clé « ${NOM_CLE} » existe déjà : la coller ici (rien ne s'affiche ; vide = arrêt) : " cle >&2 || true
 		echo >&2
@@ -112,7 +112,7 @@ corps=$(printf '{"name":"%s","description":"Noms internes FIDFH : resolveur de l
 	"$(env_get FIDFH_FQDN_INTRANET)" "$(env_get FIDFH_FQDN_SUITE)" "$(env_get FIDFH_FQDN_MONITORING)")
 RETOUR=$(api GET /dns/nameservers)
 [ "$API_CODE" = "200" ] || die "lecture des groupes de serveurs de noms : code ${API_CODE}"
-if printf '%s' "$RETOUR" | /usr/bin/grep -q "\"name\":\"${NOM_GROUPE}\""; then
+if /usr/bin/grep -q "\"name\":\"${NOM_GROUPE}\"" <<< "$RETOUR"; then
 	identifiant=$(printf '%s' "$RETOUR" | sed -n "s/.*{\"id\":\"\([^\"]*\)\",\"name\":\"${NOM_GROUPE}\".*/\1/p")
 	[ -n "$identifiant" ] || die "groupe « ${NOM_GROUPE} » trouvé sans identifiant : le supprimer dans le tableau de bord (Networking → DNS), puis relancer"
 	RETOUR=$(api PUT "/dns/nameservers/${identifiant}" "$corps")

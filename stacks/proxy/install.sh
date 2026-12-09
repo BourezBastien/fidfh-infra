@@ -61,7 +61,9 @@ compose_up
 wait_healthy 180 || { docker compose logs --tail 40 >&2; die "Caddy ne devient pas sain"; }
 if [ "$(env_get TLS_MODE)" = dns-01 ]; then
 	n=0
-	until docker compose logs --no-color caddy 2>/dev/null | /usr/bin/grep -q 'certificate obtained successfully'; do
+	# Substitution de processus : le journal ne passe pas par un tube fermé
+	# par grep (SIGPIPE, pris pour un échec sous « pipefail »).
+	until /usr/bin/grep -q 'certificate obtained successfully' < <(docker compose logs --no-color caddy 2>/dev/null); do
 		n=$((n + 1))
 		if [ "$n" -ge 36 ]; then
 			docker compose logs --no-color --tail 30 caddy >&2

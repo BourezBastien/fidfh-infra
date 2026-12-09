@@ -248,7 +248,12 @@ systemctl enable crowdsec-firewall-bouncer >/dev/null 2>&1 || true
 systemctl restart crowdsec-firewall-bouncer
 systemctl is-active crowdsec >/dev/null || die "l'agent CrowdSec ne tourne pas"
 systemctl is-active crowdsec-firewall-bouncer >/dev/null || die "le bouncer CrowdSec ne tourne pas"
-cscli bouncers list 2>/dev/null | /usr/bin/grep -q vm-bouncer || die "bouncer vm-bouncer absent"
+# Les contrôleurs lisent une sortie capturée, pas un tube : avec « pipefail »,
+# un « cmd | grep -q » qui trouve tôt sa ligne ferme le tube et fait mourir la
+# commande en SIGPIPE (code 141), prise pour un contrôle en échec.
+cscli bouncers list >/tmp/fidfh-bouncers.txt 2>/dev/null || true
+/usr/bin/grep -q vm-bouncer /tmp/fidfh-bouncers.txt || die "bouncer vm-bouncer absent"
+rm -f /tmp/fidfh-bouncers.txt
 echo "  agent actif, bouncer nftables branché (vm-bouncer)"
 
 etape "node_exporter (9100) : réservé à la supervision par le pare-feu"
@@ -257,7 +262,7 @@ systemctl restart prometheus-node-exporter
 # Le service est déclaré « simple » : le redémarrage rend la main avant que le
 # port soit lié. La socket est attendue (jusqu'à 20 s), pas supposée.
 n=0
-until ss -ltn | /usr/bin/grep -q ':9100 '; do
+until /usr/bin/grep -q ':9100 ' < <(ss -ltn); do
 	n=$((n + 1))
 	[ "$n" -lt 10 ] || die "node_exporter n'écoute pas sur 9100 : $(systemctl is-active prometheus-node-exporter)"
 	sleep 2
@@ -285,14 +290,17 @@ augenrules --load >/dev/null 2>&1 || true
 systemctl enable auditd >/dev/null 2>&1 || true
 # auditd refuse un « systemctl restart » (RefuseManualStop) : les règles sont
 # chargées dans le démon qui tourne, c'est le résultat qui compte.
-auditctl -l 2>/dev/null | /usr/bin/grep -q 'identite' || die "règles d'audit non chargées"
+regles_audit=$(auditctl -l 2>/dev/null || true)
+/usr/bin/grep -q 'identite' <<< "$regles_audit" || die "règles d'audit non chargées"
 echo "  actif"
 
 etape "Contrôles"
 regles_nft=$(nft list table inet fidfh 2>/dev/null || true)
 /usr/bin/grep -q 'policy drop' <<< "$regles_nft" || die "politique d'entrée non en refus"
-sshd -T | /usr/bin/grep -Eq '^passwordauthentication no$' || die "sshd accepte encore les mots de passe"
-sshd -T | /usr/bin/grep -Eq '^permitrootlogin no$' || die "sshd accepte encore root"
+config_sshd=$(sshd -T)
+/usr/bin/grep -Eq '^passwordauthentication no$' <<< "$config_sshd" || die "sshd accepte encore les mots de passe"
+/usr/bin/grep -Eq '^permitrootlogin no$' <<< "$config_sshd" || die "sshd accepte encore root"
+/usr/bin/grep -Eq '^kbdinteractiveauthentication no$' <<< "$config_sshd" || die "sshd accepte encore l'authentification interactive"
 systemctl is-active fail2ban >/dev/null || die "fail2ban inactif"
 systemctl is-active crowdsec >/dev/null || die "CrowdSec inactif"
 systemctl is-enabled nftables >/dev/null 2>&1 || die "nftables n'est pas activé au démarrage"

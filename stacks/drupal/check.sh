@@ -94,18 +94,22 @@ else
 fi
 
 # --- Formulaire local de connexion ----------------------------------------------
+# Le corps est capturé avant d'être cherché : sous « pipefail », un tube fermé
+# par un grep qui a déjà trouvé (SIGPIPE) vaudrait un contrôle en échec.
 for chemin in /user/login "/user/login?showcore=1"; do
-	if vers_keycloak "$chemin" && ! corps "$chemin" | /usr/bin/grep -qiE '<form|name="pass"'; then
+	corps_recu=$(corps "$chemin")
+	if vers_keycloak "$chemin" && ! /usr/bin/grep -qiE '<form|name="pass"' <<< "$corps_recu"; then
 		ok "$chemin : 302 vers Keycloak, sans formulaire local"
 	else
-		ko "$chemin : code $(code "$chemin"), Location « $(lieu "$chemin") », formulaire local : $(corps "$chemin" | /usr/bin/grep -ciE '<form|name="pass"')"
+		ko "$chemin : code $(code "$chemin"), Location « $(lieu "$chemin") », formulaire local : $(/usr/bin/grep -ciE '<form|name="pass"' <<< "$corps_recu")"
 	fi
 done
 
 # --- Inscription et réinitialisation : fermées ---------------------------------
 for chemin in /user/register /user/password; do
 	code_recu=$(code "$chemin")
-	if [ "$code_recu" = 403 ] && ! corps "$chemin" | /usr/bin/grep -qi '<form'; then
+	corps_recu=$(corps "$chemin")
+	if [ "$code_recu" = 403 ] && ! /usr/bin/grep -qi '<form' <<< "$corps_recu"; then
 		ok "$chemin : 403"
 	else
 		ko "$chemin : code $code_recu (attendu : 403)"
