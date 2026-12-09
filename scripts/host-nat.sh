@@ -66,10 +66,13 @@ appliquer_regles() {
 
 # Retire les traductions restées vers des VM qui n'existent plus (adresses
 # des anciennes machines, hors table actuelle) : règle par règle, par son numéro.
+# Les numéros comptent les règles seules : la ligne de politique (-P) que
+# liste aussi « -S » n'en est pas une.
 retirer_anciennes() {
 	local numero
 	while true; do
-		numero=$(iptables -t nat -S PREROUTING | /usr/bin/grep -n -- '--to-destination' |
+		numero=$(iptables -t nat -S PREROUTING | /usr/bin/grep -v -- '^-P' |
+			/usr/bin/grep -n -- '--to-destination' |
 			/usr/bin/grep -v 'FIDFH_DNAT' |
 			/usr/bin/grep -vE -- "--to-destination ($PROXY|$SFU):" | head -n 1 | cut -d: -f1)
 		[ -n "$numero" ] || break
