@@ -56,8 +56,8 @@ jobs:
           # Second contexte : la copie locale de fidfh_sso.
           build-contexts: |
             fidfh_sso=./fidfh_sso
-          secrets: |
-            apps_json=$(cat images/frappe/apps.json)
+          secret-files: |
+            apps_json=./images/frappe/apps.json
           build-args: |
             FRAPPE_BRANCH=v16.64.0
           push: true

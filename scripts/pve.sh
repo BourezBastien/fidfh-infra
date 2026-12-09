@@ -176,7 +176,9 @@ section_crowdsec() {
 			mv /usr/share/keyrings/crowdsec-archive-keyring.gpg.tmp \
 				/usr/share/keyrings/crowdsec-archive-keyring.gpg
 		fi
-		echo "deb [signed-by=/usr/share/keyrings/crowdsec-archive-keyring.gpg] https://packagecloud.io/crowdsec/crowdsec/debian trixie main" \
+		# Pas de suite trixie chez CrowdSec (vérifié 2026-12-09) : la suite
+		# bookworm est utilisée, les paquets CrowdSec sont des binaires Go.
+		echo "deb [signed-by=/usr/share/keyrings/crowdsec-archive-keyring.gpg] https://packagecloud.io/crowdsec/crowdsec/debian bookworm main" \
 			> /etc/apt/sources.list.d/crowdsec.list
 		apt-get update -qq
 	fi
