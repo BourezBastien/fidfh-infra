@@ -254,20 +254,17 @@ cat >> "/etc/pve/qemu-server/$VMID.conf" <<EOF
 args: -kernel $FACTORY_DIR/linux -initrd $FACTORY_DIR/initrd.gz -append 'priority=critical auto-install/enable=true debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=fr console=ttyS0,115200n8 netcfg/disable_dhcp=true netcfg/get_ipaddress=$IP netcfg/get_netmask=255.255.255.0 netcfg/get_gateway=$GATEWAY netcfg/get_nameservers=1.1.1.1 netcfg/confirm_static=true $NET1_ARGS url=http://$GATEWAY:$SERVE_PORT/$SERVE_TOKEN/preseed.cfg'
 EOF
 
-etape "Installation Debian (préseed crypto + Clevis) ; la VM s'éteint à la fin"
-qm start "$VMID"
-
-# Capture de la console série depuis le démarrage : le socket QEMU ne livre
-# que le flux à partir de la connexion, le lecteur s'y connecte donc aussitôt
-# et journalise tout dans factory/console-<vmid>.log (diagnostics compris).
-CONSOLE_LOG="$FACTORY_DIR/console-$VMID.log"
-: > "$CONSOLE_LOG"
-(
-	for _ in $(seq 1 30); do
-		[ -S "/var/run/qemu-server/$VMID.serial0" ] && break
-		sleep 1
-	done
-	python3 - "$CONSOLE_LOG" "/var/run/qemu-server/$VMID.serial0" <<'PYREAD'
+# Capture de la console série : le socket QEMU ne livre que le flux à partir
+# de la connexion, le lecteur s'y connecte donc avant le démarrage et
+# journalise tout dans le fichier donné (diagnostics compris). Il s'arrête de
+# lui-même quand la VM s'éteint. Affiche le numéro du lecteur.
+lecteur_console() {
+	(
+		for _ in $(seq 1 40); do
+			[ -S "/var/run/qemu-server/$VMID.serial0" ] && break
+			sleep 1
+		done
+		python3 - "$1" "/var/run/qemu-server/$VMID.serial0" <<'PYREAD'
 import socket, sys, time
 sortie = open(sys.argv[1], "ab")
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -297,8 +294,22 @@ while True:
 	except OSError:
 		break
 PYREAD
-) &
-READER_PID=$!
+	) &
+	echo $!
+}
+
+# Dernières lignes lisibles de la console du premier démarrage.
+console_amorcage_tail() {
+	sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$FACTORY_DIR/console-$VMID-boot.log" 2>/dev/null |
+		tr -d '\r' | tr -s ' ' | /usr/bin/grep -avE '^[[:space:]]*$' | tail -n "${1:-30}" | cut -c1-200
+}
+
+etape "Installation Debian (préseed crypto + Clevis) ; la VM s'éteint à la fin"
+CONSOLE_LOG="$FACTORY_DIR/console-$VMID.log"
+rm -f "$CONSOLE_LOG" "$FACTORY_DIR/console-$VMID-boot.log"
+: > "$CONSOLE_LOG"
+lecteur_console "$CONSOLE_LOG" >/dev/null
+qm start "$VMID"
 
 # Attente avec compteur (SECONDS peut être hérité de l'environnement d'appel :
 # un compteur explicite est inamovible).
@@ -364,11 +375,17 @@ qm set "$VMID" \
 qm set "$VMID" --boot 'order=scsi0'
 
 etape "Démarrage et attente du déverrouillage (Clevis → Tang) puis de SSH"
+# La console du premier démarrage est capturée elle aussi : sans elle, un
+# démarrage qui s'arrête dans l'initramfs ne laisse aucune trace lisible.
+lecteur_console "$FACTORY_DIR/console-$VMID-boot.log" >/dev/null
 qm start "$VMID"
 DEADLINE=$((SECONDS + TIMEOUT_BOOT))
 until (exec 3<>"/dev/tcp/$IP/22") 2>/dev/null; do
 	if [ "$SECONDS" -ge "$DEADLINE" ]; then
-		die "la VM ne répond pas en SSH après ${TIMEOUT_BOOT}s : déverrouillage ou cloud-init en cause. Console : qm terminal $VMID"
+		echo "--- console du premier démarrage (dernières lignes) ---"
+		console_amorcage_tail 40
+		qm stop "$VMID" >/dev/null 2>&1 || true
+		die "la VM ne répond pas en SSH après ${TIMEOUT_BOOT}s : déverrouillage ou cloud-init en cause. Console complète : $FACTORY_DIR/console-$VMID-boot.log"
 	fi
 	sleep 10
 done
@@ -382,7 +399,9 @@ until ssh -i "$AUTOMATION_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
 	-o UserKnownHostsFile="$KNOWN_HOSTS" "bastien@$IP" 'sudo -n true' 2>/dev/null; do
 	n=$((n + 1))
 	if [ "$n" -ge 18 ]; then
-		die "SSH utilisable sur $IP, mais login par clé ou sudo sans mot de passe refusé après 3 min. Console : qm terminal $VMID"
+		echo "--- console du premier démarrage (dernières lignes) ---"
+		console_amorcage_tail 40
+		die "SSH utilisable sur $IP, mais login par clé ou sudo sans mot de passe refusé après 3 min. Console complète : $FACTORY_DIR/console-$VMID-boot.log"
 	fi
 	sleep 10
 done
