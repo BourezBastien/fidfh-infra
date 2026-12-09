@@ -105,7 +105,8 @@ section_utilisateur() {
 	if [ ! -f "$SECRETS" ] || ! /usr/bin/grep -q '^interface_web_password=' "$SECRETS" 2>/dev/null; then
 		local password
 		password=$(openssl rand -base64 18)
-		printf 'bastien : %s\n' "$password" | chpasswd
+		# Format chpasswd : utilisateur:motdepasse, sans espace autour du deux-points.
+		printf 'bastien:%s\n' "$password" | chpasswd
 		{
 			echo "# Valeurs à lire une fois, à conserver dans ton gestionnaire de mots de passe, puis à supprimer."
 			echo "# Généré le $(date '+%Y-%m-%d %H:%M')."
