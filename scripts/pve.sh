@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+#
+# FIDFH v2 — préparation de l'hôte Proxmox (213.246.57.151, Ikoula).
+#
+#   bash pve.sh                     tout appliquer, avec pare-feu armé pour 3 min
+#   bash pve.sh pare-feu            (re)poser les règles et armer le minuteur
+#   bash pve.sh pare-feu-confirme   lever le minuteur : les règles restent
+#
+# Idempotent : chaque étape ne fait rien si c'est déjà conforme. Aucun secret
+# n'est affiché : les valeurs sensibles (mot de passe PAM de l'interface) sont
+# écrites dans /root/fidfh/, lisible par root seul, à lire par toi en SSH puis
+# à conserver dans ton gestionnaire de mots de passe.
+#
+# Sécurité d'accès : le pare-feu de l'hôte est armé avec un minuteur de retour
+# arrière ; si ta session SSH tombe et que tu ne confirmes pas dans les
+# 3 minutes, les règles repassent à « enable: 0 ». Ton IP d'administration est
+# prise automatiquement dans SSH_CLIENT (ou FIDFH_ADMIN_IP).
+#
+# Détails et sources : docs/decisions.md.
+
+set -euo pipefail
+
+[ "$(id -u)" = 0 ] || { echo "erreur : à lancer en root sur l'hôte Proxmox" >&2; exit 1; }
+command -v pveversion >/dev/null || { echo "erreur : ce n'est pas l'hôte Proxmox" >&2; exit 1; }
+
+ACTION=${1:-tout}
+FIDFH_DIR=/root/fidfh
+SECRETS="$FIDFH_DIR/secrets.txt"
+FIREWALL=/etc/pve/firewall/cluster.fw
+DISARM_TIMER=fidfh-firewall-disarm.timer
+export DEBIAN_FRONTEND=noninteractive
+
+mkdir -p "$FIDFH_DIR"
+chmod 700 "$FIDFH_DIR"
+
+die() { echo "erreur : $*" >&2; exit 1; }
+etape() { echo; echo "== $*"; }
+
+# IP d'administration : source de la session SSH courante, sinon variable.
+ADMIN_IP=${FIDFH_ADMIN_IP:-}
+if [ -z "$ADMIN_IP" ] && [ -n "${SSH_CLIENT:-}" ]; then
+	ADMIN_IP=$(printf '%s' "$SSH_CLIENT" | awk '{print $1}')
+fi
+[ -n "$ADMIN_IP" ] || die "IP d'administration inconnue : passer FIDFH_ADMIN_IP, ou lancer depuis une session SSH"
+
+section_repos() {
+	etape "Dépôts APT : hors dépôt entreprise, mises à jour de sécurité automatiques"
+	for f in /etc/apt/sources.list.d/pve-enterprise.list /etc/apt/sources.list.d/pve-enterprise.sources \
+		/etc/apt/sources.list.d/ceph.list /etc/apt/sources.list.d/ceph.sources; do
+		[ -f "$f" ] && [ ! -f "$f.disabled" ] && mv "$f" "$f.disabled" && echo "  dépôt désactivé : $f"
+	done
+	apt-get update -qq
+	apt-get install -y -qq unattended-upgrades gnupg >/dev/null
+	cat > /etc/apt/apt.conf.d/52-fidfh-unattended <<'CONF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+CONF
+	echo "  unattended-upgrades actif (origine security)"
+}
+
+section_sysctl() {
+	etape "Réglages noyau (/etc/sysctl.d/60-fidfh.conf)"
+	cat > /etc/sysctl.d/60-fidfh.conf <<'CONF'
+# FIDFH : durcissement réseau et swap discret (l'hôte garde son swap de 94 Go,
+# les VM n'en ont pas).
+net.ipv4.conf.all.rp_filter = 1
+net.ipv4.conf.default.rp_filter = 1
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.all.accept_source_route = 0
+net.ipv4.conf.all.log_martians = 1
+net.ipv4.tcp_syncookies = 1
+net.ipv4.icmp_echo_ignore_broadcasts = 1
+vm.swappiness = 10
+CONF
+	sysctl --system >/dev/null
+	echo "  appliqué"
+}
+
+section_services() {
+	etape "Services superflus coupés, postfix réduit à la boucle locale"
+	for unit in rpcbind.service rpcbind.socket nfs-blkmap.service ceph-crash.service AutoconfDownloader.service openvswitch-switch.service; do
+		if systemctl list-unit-files "$unit" >/dev/null 2>&1; then
+			systemctl disable --now "$unit" >/dev/null 2>&1 || true
+			echo "  coupé : $unit"
+		fi
+	done
+	if systemctl is-enabled postfix >/dev/null 2>&1; then
+		postconf -e 'inet_interfaces = loopback-only'
+		systemctl restart postfix
+		echo "  postfix : écoute en boucle locale seulement (les notifications PVE restent locales)"
+	fi
+}
+
+section_utilisateur() {
+	etape "Utilisateur PVE bastien@pam (interface web, avec TOTP à activer par toi)"
+	if ! pveum user list | /usr/bin/grep -q '^bastien@pam'; then
+		pveum user add bastien@pam --comment "FIDFH : administration"
+		echo "  utilisateur créé"
+	fi
+	pveum acl modify / --users bastien@pam --roles Administrator >/dev/null
+	echo "  rôle Administrator sur / confirmé"
+	if [ ! -f "$SECRETS" ] || ! /usr/bin/grep -q '^interface_web_password=' "$SECRETS" 2>/dev/null; then
+		local password
+		password=$(openssl rand -base64 18)
+		printf 'bastien : %s\n' "$password" | chpasswd
+		{
+			echo "# Valeurs à lire une fois, à conserver dans ton gestionnaire de mots de passe, puis à supprimer."
+			echo "# Généré le $(date '+%Y-%m-%d %H:%M')."
+			echo "interface_web_password=$password"
+		} > "$SECRETS"
+		chmod 600 "$SECRETS"
+		echo "  mot de passe PAM (re)posé, écrit dans $SECRETS"
+	else
+		echo "  mot de passe déjà dans $SECRETS : inchangé"
+	fi
+	echo "  POUR LE TOTP : connecte-toi à https://213.246.57.151:8006 en bastien@pam"
+	echo "  (mot de passe du fichier), puis bouton « TFA » de la liste des utilisateurs → TOTP,"
+	echo "  et ajoute aussi des clés de récupération. Ajoute ta clé publique SSH à"
+	echo "  /root/.ssh/authorized_keys seulement si tu veux du root en SSH clé."
+}
+
+section_tang() {
+	etape "Tang : serveur de déverrouillage des disques des VM"
+	apt-get install -y -qq tang >/dev/null
+	systemctl enable --now tangd.socket >/dev/null 2>&1 || true
+	systemctl is-active tangd.socket >/dev/null || die "tangd.socket ne démarre pas"
+	if ! curl -fsS http://127.0.0.1/adv >/dev/null 2>&1; then
+		die "l'annonce Tang ne répond pas sur la boucle locale"
+	fi
+	if [ ! -f "$FIDFH_DIR/tang-keys-backup.tar" ]; then
+		tar -C / -cf "$FIDFH_DIR/tang-keys-backup.tar" var/db/tang 2>/dev/null \
+			|| tar -C / -cf "$FIDFH_DIR/tang-keys-backup.tar" var/lib/tang 2>/dev/null \
+			|| echo "  ATTENTION : sauvegarde des clés Tang à faire à la main"
+		chmod 600 "$FIDFH_DIR/tang-keys-backup.tar" 2>/dev/null || true
+		echo "  clés Tang sauvegardées dans $FIDFH_DIR/tang-keys-backup.tar"
+	fi
+	echo "  tangd actif sur le port 80 (joignable des bridges 10.10.0.1 et 10.30.0.1 ;"
+	echo "  l'entrant public 80 part en DNAT vers la DMZ avant d'atteindre l'hôte)"
+}
+
+section_fail2ban() {
+	etape "fail2ban : sshd"
+	apt-get install -y -qq fail2ban >/dev/null
+	cat > /etc/fail2ban/jail.local <<CONF
+[DEFAULT]
+banaction = nftables-multiport
+banaction_allports = nftables-allports
+bantime = 1h
+bantime.increment = true
+bantime.factor = 2
+findtime = 10m
+maxretry = 5
+ignoreip = 127.0.0.1/8 ::1 $ADMIN_IP/32 10.10.0.0/24 10.30.0.0/24
+
+[sshd]
+enabled = true
+backend = systemd
+CONF
+	systemctl enable --now fail2ban >/dev/null 2>&1 || systemctl restart fail2ban
+	fail2ban-client status sshd >/dev/null || die "jail sshd inactive"
+	echo "  jail sshd active (ignoreip : $ADMIN_IP, 10.10.0.0/24, 10.30.0.0/24)"
+}
+
+section_crowdsec() {
+	etape "CrowdSec : agent + bouncer nftables (dépôt ajouté par fichier signé, sans exécution distante)"
+	if [ ! -f /etc/apt/sources.list.d/crowdsec.list ]; then
+		apt-get install -y -qq gnupg >/dev/null
+		curl -fsSL -o /usr/share/keyrings/crowdsec-archive-keyring.gpg \
+			https://packagecloud.io/crowdsec/crowdsec/gpgkey
+		if ! gpg --show-keys /usr/share/keyrings/crowdsec-archive-keyring.gpg >/dev/null 2>&1; then
+			gpg --dearmor -o /usr/share/keyrings/crowdsec-archive-keyring.gpg.tmp \
+				< /usr/share/keyrings/crowdsec-archive-keyring.gpg
+			mv /usr/share/keyrings/crowdsec-archive-keyring.gpg.tmp \
+				/usr/share/keyrings/crowdsec-archive-keyring.gpg
+		fi
+		echo "deb [signed-by=/usr/share/keyrings/crowdsec-archive-keyring.gpg] https://packagecloud.io/crowdsec/crowdsec/debian trixie main" \
+			> /etc/apt/sources.list.d/crowdsec.list
+		apt-get update -qq
+	fi
+	apt-get install -y -qq crowdsec >/dev/null
+	cscli hub update >/dev/null 2>&1 || true
+	cscli collections install crowdsecurity/ssh >/dev/null 2>&1 || true
+	if ! apt-get install -y -qq crowdsec-firewall-bouncer-nftables >/dev/null 2>&1; then
+		die "installation du bouncer nftables échouée"
+	fi
+	local key config
+	key=$(cscli bouncers list -o raw 2>/dev/null | /usr/bin/grep -F 'pve-bouncer' | cut -d: -f2 | tr -d ' ' || true)
+	if [ -z "$key" ]; then
+		key=$(cscli bouncers add pve-bouncer -o raw)
+	fi
+	config=/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+	[ -f "$config" ] || config=/etc/crowdsec-firewall-bouncer/bouncers.yaml
+	if [ -f "$config" ]; then
+		sed -i "s#^api_key:.*#api_key: $key#" "$config"
+		sed -i 's#^mode:.*#mode: nftables#' "$config"
+		systemctl enable --now crowdsec-firewall-bouncer >/dev/null 2>&1 || systemctl restart crowdsec-firewall-bouncer
+	fi
+	systemctl is-active crowdsec >/dev/null || die "l'agent CrowdSec ne tourne pas"
+	cscli bouncers list | /usr/bin/grep -q pve-bouncer || die "bouncer pve-bouncer absent"
+	echo "  agent actif, bouncer nftables branché (pve-bouncer)"
+	echo "  pour bloquer aussi les ports publiés des VM Docker : ajouter DOCKER-USER"
+	echo "  à iptables_chains du bouncer (fait par le durcissement de chaque VM)"
+}
+
+write_firewall_rules() {
+	cat > "$FIREWALL" <<CONF
+# FIDFH v2 — pare-feu de l'hôte. Géré par scripts/pve.sh, ne pas éditer à la main.
+# policy_in DROP : l'hôte n'accepte que ce qui est listé. Les VM ne sont pas
+# filtrées par Proxmox (pas de firewall=1 sur leurs NIC) : elles portent leur
+# propre nftables. Le trafic NAT des zones (forward) n'est pas touché.
+[OPTIONS]
+enable: 1
+policy_in: DROP
+policy_out: ACCEPT
+log_ratelimit: enable=1,rate=3/second,burst=5
+
+[RULES]
+IN SSH(ACCEPT) -source $ADMIN_IP/32 -log nolog -comment "SSH administration"
+IN ACCEPT -source 10.10.0.0/24 -log nolog -comment "zone interne"
+IN ACCEPT -source 10.30.0.0/24 -log nolog -comment "zone DMZ"
+IN ACCEPT -source $ADMIN_IP/32 -p tcp -dport 8006 -log nolog -comment "interface PVE"
+IN ACCEPT -p icmp -comment "ping"
+CONF
+}
+
+arm_disarm_timer() {
+	# Retour arrière automatique : si le minuteur n'est pas arrêté avant
+	# l'échéance, le pare-feu repasse à enable: 0.
+	systemctl stop "$DISARM_TIMER" 2>/dev/null || true
+	systemd-run --on-active="${FIDFH_ARM_MIN:-3}min" --unit="${DISARM_TIMER%.timer}" \
+		bash -c 'sed -i "s/^enable: 1/enable: 0/" /etc/pve/firewall/cluster.fw' >/dev/null
+}
+
+section_parefeu() {
+	etape "Pare-feu Proxmox : DROP à l'entrée, armé ${FIDFH_ARM_MIN:-3} min"
+	write_firewall_rules
+	pve-firewall restart >/dev/null 2>&1 || systemctl restart pve-firewall
+	pve-firewall status | /usr/bin/grep -q enabled || die "le pare-feu PVE reste désactivé"
+	arm_disarm_timer
+	echo "  règles posées : SSH et 8006 depuis $ADMIN_IP, tout depuis 10.10.0.0/24 et 10.30.0.0/24, icmp"
+	echo "  TA SESSION SSH DOIT TENIR. Vérifie que tu peux rouvrir une connexion,"
+	echo "  puis confirme :   bash pve.sh pare-feu-confirme"
+	echo "  sans confirmation dans ${FIDFH_ARM_MIN:-3} min, le pare-feu se désarme tout seul."
+}
+
+section_parefeu_confirme() {
+	etape "Confirmation du pare-feu"
+	if systemctl list-timers "$DISARM_TIMER" --no-legend 2>/dev/null | /usr/bin/grep -q .; then
+		systemctl stop "$DISARM_TIMER"
+		echo "  minuteur de retour arrière arrêté : les règles restent actives"
+	else
+		echo "  pas de minuteur en attente : rien à faire"
+	fi
+}
+
+section_sauvegardes() {
+	etape "Sauvegardes vzdump nocturnes (02:30, zstd, 7 jours + 4 semaines)"
+	if pvesh get /cluster/backup --output-format json 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin) else 1)' 2>/dev/null; then
+		echo "  un job de sauvegarde existe déjà : inchangé"
+		return 0
+	fi
+	pvesh create /cluster/backup \
+		--schedule '02:30' \
+		--storage local \
+		--mode snapshot \
+		--compress zstd \
+		--prune-backups keep-daily=7,keep-weekly=4 \
+		--mailnotification failure >/dev/null
+	echo "  job créé (exécuté par pvescheduler)"
+}
+
+case "$ACTION" in
+	tout)
+		section_repos
+		section_sysctl
+		section_services
+		section_utilisateur
+		section_tang
+		section_fail2ban
+		section_crowdsec
+		section_sauvegardes
+		section_parefeu
+		echo
+		echo "== terminé. Secrets : $SECRETS (lis-le puis supprime-le)."
+		echo "   Prochaine étape : bash pve.sh pare-feu-confirme (après vérification de ta session)."
+		;;
+	pare-feu)
+		section_parefeu
+		;;
+	pare-feu-confirme)
+		section_parefeu_confirme
+		;;
+	*)
+		die "usage : bash pve.sh [tout|pare-feu|pare-feu-confirme]"
+		;;
+esac
