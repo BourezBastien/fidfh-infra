@@ -189,9 +189,12 @@ BASTIEN_HASH=$(printf '%s' "$BASTIEN_PASS" | openssl passwd -6 -stdin)
 # (base64 et hachage sha-crypt n'en contiennent pas).
 #
 # Le préseed contient la phrase de passe LUKS : il est servi par un serveur
-# dédié (serve-preseed.py) qui ne répond qu'à un chemin à jeton, tiré au hasard
+# dédié (serve-preseed.py) qui ne répond qu'à des chemins à jeton, tiré au hasard
 # (256 bits) et porté par la seule ligne de noyau de cette VM. Le fichier
-# rendu est effacé dès que le serveur l'a lu en mémoire.
+# rendu est effacé dès que le serveur l'a lu en mémoire. Le même serveur remet
+# la phrase de passe à la commande finale de l'installateur : elle n'a donc
+# jamais à figurer dans cette commande, que l'installateur recopie à l'écran
+# si elle échoue.
 SERVE_TOKEN=$(openssl rand -hex 32)
 PRESEED="$FACTORY_DIR/preseed-$VMID.cfg"
 (umask 077
@@ -204,10 +207,11 @@ PRESEED="$FACTORY_DIR/preseed-$VMID.cfg"
 		"$TEMPLATE" > "$PRESEED")
 
 # --- 5. Serveur HTTP éphémère pour le préseed ---------------------------------
-etape "Service du préseed sur $GATEWAY:$SERVE_PORT (chemin à jeton)"
+etape "Service du préseed sur $GATEWAY:$SERVE_PORT (chemins à jeton)"
 [ -f "$SCRIPT_DIR/serve-preseed.py" ] || die "serve-preseed.py introuvable à côté de vm-create.sh"
-python3 "$SCRIPT_DIR/serve-preseed.py" "$SERVE_PORT" "$GATEWAY" "$SERVE_TOKEN" \
-	< "$PRESEED" >/dev/null 2> "$FACTORY_DIR/http-$VMID.log" &
+{ printf '%s\n' "$PASSPHRASE"; cat "$PRESEED"; } |
+	python3 "$SCRIPT_DIR/serve-preseed.py" "$SERVE_PORT" "$GATEWAY" "$SERVE_TOKEN" \
+		>/dev/null 2> "$FACTORY_DIR/http-$VMID.log" &
 HTTP_PID=$!
 trap 'kill "$HTTP_PID" "${READER_PID:-}" 2>/dev/null || true; rm -f "$PRESEED"' EXIT
 # Le fichier n'est effacé qu'une fois le serveur déclaré prêt (contenu lu).
@@ -351,8 +355,10 @@ qm set "$VMID" \
 	"${NET1_CONFIG[@]}" \
 	--ciuser bastien \
 	--sshkeys "$KEYS_PUB" \
-	--nameserver "1.1.1.1 9.9.9.9" \
-	--ciupgrade 1
+	--nameserver "1.1.1.1 9.9.9.9"
+# Pas de mise à jour de paquets par cloud-init au premier démarrage (ciupgrade) :
+# avec dix VM en même temps, c'est de longues minutes de verrous d'apt sur
+# chacune. Les mises à jour automatiques sont posées par le durcissement.
 qm set "$VMID" --boot 'order=scsi0'
 
 etape "Démarrage et attente du déverrouillage (Clevis → Tang) puis de SSH"
