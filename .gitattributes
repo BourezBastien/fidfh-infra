@@ -1,0 +1,4 @@
+# Fins de ligne : LF dans le dépôt et dans la copie de travail, quel que soit
+# le réglage autocrlf du poste. Ces fichiers sont lus par bash et par Docker sur
+# Debian : un CRLF casse les scripts, le Caddyfile et le Containerfile.
+* text=auto eol=lf

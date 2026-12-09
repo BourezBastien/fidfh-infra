@@ -1,0 +1,26 @@
+[
+  {
+    "type": "A",
+    "name": "id.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": true,
+    "ttl": 1,
+    "comment": "Keycloak Public (DMZ 10.30.0.10), via le Caddy de la DMZ"
+  },
+  {
+    "type": "A",
+    "name": "lms.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": true,
+    "ttl": 1,
+    "comment": "Frappe LMS (DMZ 10.30.0.20), via le Caddy de la DMZ ; proxifié comme id.fidfh.org"
+  },
+  {
+    "type": "A",
+    "name": "vpn.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": false,
+    "ttl": 1,
+    "comment": "NetBird (interne 10.10.0.2), via le Caddy de la DMZ ; sans proxy Cloudflare : WebSockets, gRPC et UDP"
+  }
+]

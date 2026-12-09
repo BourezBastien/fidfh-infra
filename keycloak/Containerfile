@@ -1,0 +1,25 @@
+# syntax=docker/dockerfile:1
+#
+# Keycloak Public — https://id.fidfh.org — image optimisée.
+# Dérivé du guide Keycloak « Optimizing the Keycloak container image » : le
+# build de Keycloak est fait une fois ici, le démarrage est en « --optimized ».
+# Les options de build se décident ici, et seulement ici : en mode optimisé,
+# une valeur différente au démarrage arrête Keycloak (code 2, sans autre
+# message que l'avertissement « build time options have values that differ »).
+# Pilote de base de données et point de contrôle de santé en font partie ; le
+# reste (nom d'hôte, proxy, secrets) vient de l'environnement au démarrage.
+
+ARG KEYCLOAK_VERSION=26.8.2
+FROM quay.io/keycloak/keycloak:${KEYCLOAK_VERSION} AS builder
+
+ENV KC_DB=mariadb
+ENV KC_HEALTH_ENABLED=true
+RUN /opt/keycloak/bin/kc.sh build
+
+FROM quay.io/keycloak/keycloak:${KEYCLOAK_VERSION}
+
+COPY --from=builder /opt/keycloak/lib/quarkus/ /opt/keycloak/lib/quarkus/
+
+# Réglage du realm, rejoué à chaque « docker compose up -d » par le service
+# keycloak-config. Il vit dans l'image : rien à monter depuis la VM.
+COPY --chmod=755 configure-realm.sh /opt/keycloak/scripts/configure-realm.sh

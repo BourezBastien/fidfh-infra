@@ -1,0 +1,109 @@
+# Keycloak Public : https://id.fidfh.org — VM 10.30.0.10 (DMZ).
+#
+# Le TLS est terminé par le Caddy de la DMZ (10.30.0.2) : Keycloak ne parle
+# qu'HTTP, sur le réseau de la VM. Chaque « docker compose up -d » rejoue le
+# réglage du realm et du client de Frappe (service keycloak-config, qui ne fait
+# rien de plus quand tout est déjà conforme).
+#
+#   docker compose up -d --build
+#   docker compose ps          keycloak-config doit s'être terminé sans erreur
+#   docker compose logs keycloak-config
+#
+# Paramètres : .env (modèle : .env.example).
+
+name: fidfh-keycloak
+
+x-keycloak-image: &keycloak-image
+  image: fidfh/keycloak:26.8.2
+  build:
+    context: .
+    dockerfile: Containerfile
+
+services:
+  db:
+    image: mariadb:11.8
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --transaction-isolation=READ-COMMITTED
+    environment:
+      MARIADB_DATABASE: keycloak
+      MARIADB_USER: keycloak
+      MARIADB_PASSWORD: ${KC_DB_PASSWORD:?}
+      MARIADB_ROOT_PASSWORD: ${KC_DB_ROOT_PASSWORD:?}
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - keycloak-db:/var/lib/mysql
+
+  keycloak:
+    <<: *keycloak-image
+    restart: unless-stopped
+    command: ["start", "--optimized"]
+    environment:
+      # Adresse publique, fixe : c'est l'émetteur (« issuer ») des jetons, le
+      # même pour le navigateur et pour le rappel depuis Frappe. Keycloak 26.8
+      # n'a pas de KC_HOSTNAME_URL : KC_HOSTNAME reçoit l'URL complète.
+      KC_HOSTNAME: ${KC_HOSTNAME:-https://id.fidfh.org}
+      KC_HOSTNAME_STRICT: "true"
+      # Derrière un proxy qui termine le TLS.
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      # Adresses dont les en-têtes X-Forwarded-* sont crus : le Caddy de la DMZ,
+      # qui envoie lui-même la seule adresse du visiteur (Caddyfile).
+      KC_PROXY_TRUSTED_ADDRESSES: ${KC_PROXY_TRUSTED_ADDRESSES:?}
+      KC_DB: mariadb
+      KC_DB_URL: jdbc:mariadb://db:3306/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD}
+      # Administrateur initial ; toujours requis par keycloak-config.
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:?}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
+      # Le point de contrôle de santé (KC_HEALTH_ENABLED) se règle au build de
+      # l'image : c'est une option de build.
+    ports:
+      # HTTP seul, sur l'adresse de la VM dans la DMZ. Le pare-feu ne laisse
+      # arriver ce port que depuis le Caddy.
+      - target: 8080
+        host_ip: ${KEYCLOAK_BIND_ADDRESS:?}
+        published: "8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      # Point de contrôle « ready » sur le port d'administration 9000.
+      test:
+        - CMD-SHELL
+        - >-
+          /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf "GET /health/ready HTTP/1.0\r\n\r\n" >&3 && grep -q "200 OK" <&3'
+      start_period: 60s
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  keycloak-config:
+    <<: *keycloak-image
+    # Un seul passage à chaque « up » : il règle, puis s'arrête.
+    entrypoint: ["bash", "/opt/keycloak/scripts/configure-realm.sh"]
+    restart: "no"
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-fidfh-public}
+      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-frappe-dmz}
+      # Le même secret que SSO_CLIENT_SECRET côté Frappe (.env de la pile LMS).
+      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?}
+      KEYCLOAK_REDIRECT_URIS: ${KEYCLOAK_REDIRECT_URIS:?}
+    depends_on:
+      keycloak:
+        condition: service_healthy
+
+volumes:
+  keycloak-db:

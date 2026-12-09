@@ -1,0 +1,10 @@
+# Secrets de la pile : restent sur la VM.
+.env
+*.env
+!.env.example
+
+__pycache__/
+*.pyc
+
+# Copie de travail du test en chaîne : le Caddyfile aux noms remplacés.
+tests/caddy-chain/run/

@@ -1,0 +1,7 @@
+# Tient le rôle de Cloudflare : il ajoute l'en-tête que Cloudflare ajoute. Le
+# nom demandé par le navigateur (Host : lms.test ou id.test) passe tel quel.
+:80 {
+	reverse_proxy edge:80 {
+		header_up CF-Connecting-IP 203.0.113.7
+	}
+}
