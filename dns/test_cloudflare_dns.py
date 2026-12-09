@@ -108,7 +108,7 @@ class TestCompare(unittest.TestCase):
 class TestRecords(unittest.TestCase):
 	def test_file_of_the_repository_is_valid(self):
 		names = [(r["type"], r["name"], r["proxied"]) for r in dns.load_records()]
-		self.assertEqual(names, [("A", "id.fidfh.org", True), ("A", "lms.fidfh.org", True), ("A", "vpn.fidfh.org", False)])
+		self.assertEqual(names, [("A", "id.fidfh.org", True), ("A", "vpn.fidfh.org", False)])
 
 	def test_refuses_a_bad_file(self):
 		for content in ("{}", "[]", '[{"type": "TXT", "name": "a.fidfh.org", "content": "x", "proxied": false}]', '[{"type": "A", "name": "a.example.org", "content": "x", "proxied": false}]'):
@@ -134,10 +134,9 @@ class TestRun(unittest.TestCase):
 		code, out, fake = self.run_dns("apply")
 		self.assertEqual(code, 0)
 		self.assertIn("créé       A id.fidfh.org", out)
-		self.assertIn("créé       A lms.fidfh.org", out)
 		self.assertIn("créé       A vpn.fidfh.org", out)
 		code, out, fake = self.run_dns("apply", fake=fake)
-		self.assertEqual((code, fake.records and len(fake.records)), (0, 3))
+		self.assertEqual((code, fake.records and len(fake.records)), (0, 2))
 		self.assertIn("Rien à faire", out)
 
 	def test_plan_writes_nothing(self):
@@ -156,7 +155,7 @@ class TestRun(unittest.TestCase):
 	def test_duplicates_go_only_on_request(self):
 		fake = FakeCloudflare([zone_record(), zone_record(id="dup", content="203.0.113.9")])
 		code, out, fake = self.run_dns("apply", fake=fake)
-		self.assertEqual(len(fake.records), 4)
+		self.assertEqual(len(fake.records), 3)
 		self.assertIn("doublon(s) laissé(s)", out)
 		code, out, fake = self.run_dns("apply", "--clean-duplicates", fake=fake)
 		self.assertEqual([r["content"] for r in fake.records if r["name"] == "id.fidfh.org"], ["213.246.57.151"])
