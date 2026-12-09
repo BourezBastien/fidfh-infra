@@ -10,5 +10,9 @@
   {
     "url": "https://github.com/frappe/raven",
     "branch": "v3.2.0"
+  },
+  {
+    "url": "https://github.com/frappe/suite",
+    "branch": "v0.1.0"
   }
 ]
