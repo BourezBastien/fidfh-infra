@@ -15,7 +15,9 @@ name: fidfh-commun
 services:
   cadvisor:
     # Dernière version publiée au 2026-12-09 (releases du dépôt google/cadvisor).
-    image: gcr.io/cadvisor/cadvisor:v0.61.1
+    # Publiée sur ghcr.io : gcr.io ne porte plus que « latest » (aux manifestes,
+    # toute étiquette de version y est « not found »).
+    image: ghcr.io/google/cadvisor:v0.61.1
     restart: unless-stopped
     command:
       - --docker_only=true

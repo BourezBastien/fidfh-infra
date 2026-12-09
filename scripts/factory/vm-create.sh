@@ -73,8 +73,11 @@ for octet in ${IP//./ }; do
 done
 
 # Seconde carte (facultative) : FIDFH_NET1="pont adresse" — la VM du VPN, qui
-# a un pied dans chaque zone. Sa passerelle par défaut est celle de cette
-# seconde carte ; la première n'a pas de passerelle.
+# a un pied dans chaque zone. Les deux cartes ont une adresse statique, écrites
+# par l'installateur dans /etc/network/interfaces (preseed.cfg) ; la passerelle
+# par défaut reste celle de la première carte, d'où Tang est joint au démarrage.
+# cloud-init ne configure pas le réseau (la première carte l'est déjà dans
+# l'initramfs, et ifupdown refuse de poser une adresse déjà en place).
 NET1_BRIDGE=${FIDFH_NET1-}
 NET1_BRIDGE=${NET1_BRIDGE%% *}
 NET1_IP=${FIDFH_NET1-}
@@ -88,7 +91,6 @@ if [ -n "${FIDFH_NET1:-}" ]; then
 		[ "$octet" -le 255 ] || die "octet IPv4 invalide dans $NET1_IP"
 	done
 	[ "${NET1_IP%.*}" != "${IP%.*}" ] || die "FIDFH_NET1 : même réseau que la première carte"
-	NET1_GW="${NET1_IP%.*}.1"
 	# Deux cartes : l'installateur demande laquelle configurer. Répondu sur la
 	# ligne de noyau (le préseed arrive après, par le réseau) : la première
 	# carte virtio de Proxmox est ens18. L'initramfs a la même question au
@@ -98,7 +100,6 @@ if [ -n "${FIDFH_NET1:-}" ]; then
 	NET1_CREATE=(--net1 "virtio,bridge=$NET1_BRIDGE")
 else
 	NET1_IP=""
-	NET1_GW=""
 	NET1_ARGS=""
 	NET1_IFACE=""
 	NET1_CREATE=()
@@ -111,7 +112,6 @@ SECRETS="$SECRETS_DIR/$NAME.txt"
 KEYS_PUB="$FIDFH_DIR/vm-keys.pub"
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 GATEWAY="${IP%.*}.1"
-[ -n "$NET1_GW" ] || NET1_GW=$GATEWAY
 TANG_URL="http://$GATEWAY:80"
 # Un port de service par VM : plusieurs créations peuvent tourner en même
 # temps, chacune avec son préseed et son serveur dédié.
@@ -208,6 +208,7 @@ PRESEED="$FACTORY_DIR/preseed-$VMID.cfg"
 		-e "s|@BASTIEN_HASH@|$BASTIEN_HASH|g" \
 		-e "s|@TANG_URL@|$TANG_URL|g" \
 		-e "s|@IFACE@|$NET1_IFACE|g" \
+		-e "s|@IP1@|$NET1_IP|g" \
 		"$TEMPLATE" > "$PRESEED")
 
 # --- 5. Serveur HTTP éphémère pour le préseed ---------------------------------
@@ -354,16 +355,17 @@ qm wait "$VMID" --timeout 120 >/dev/null 2>&1 || true
 echo "  installation terminée, VM éteinte"
 
 # --- 7. Bascule sur cloud-init -------------------------------------------------
-etape "Bascule sur cloud-init (utilisateur, clés, adresse statique)"
+etape "Bascule sur cloud-init (utilisateur, clés)"
 qm set "$VMID" --delete args
 qm set "$VMID" --delete ide2 2>/dev/null || true
 qm set "$VMID" --ide2 local:cloudinit
+# Les adresses déclarées à cloud-init ne servent plus à configurer le réseau
+# (coupé dans le système installé) : elles restent décrites ici pour la lecture
+# de la configuration Proxmox, dans la forme de /etc/network/interfaces.
+NET0_CONFIG="ip=$IP/24,gw=$GATEWAY"
+NET1_CONFIG=()
 if [ -n "${FIDFH_NET1:-}" ]; then
-	NET0_CONFIG="ip=$IP/24"
-	NET1_CONFIG=(--net1 "virtio,bridge=$NET1_BRIDGE" --ipconfig1 "ip=$NET1_IP/24,gw=$NET1_GW")
-else
-	NET0_CONFIG="ip=$IP/24,gw=$GATEWAY"
-	NET1_CONFIG=()
+	NET1_CONFIG=(--net1 "virtio,bridge=$NET1_BRIDGE" --ipconfig1 "ip=$NET1_IP/24")
 fi
 qm set "$VMID" \
 	--ipconfig0 "$NET0_CONFIG" \
