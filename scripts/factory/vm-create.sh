@@ -355,10 +355,12 @@ qm set "$VMID" \
 	"${NET1_CONFIG[@]}" \
 	--ciuser bastien \
 	--sshkeys "$KEYS_PUB" \
-	--nameserver "1.1.1.1 9.9.9.9"
-# Pas de mise à jour de paquets par cloud-init au premier démarrage (ciupgrade) :
-# avec dix VM en même temps, c'est de longues minutes de verrous d'apt sur
-# chacune. Les mises à jour automatiques sont posées par le durcissement.
+	--nameserver "1.1.1.1 9.9.9.9" \
+	--ciupgrade 0
+# ciupgrade à 0 explicite : Proxmox écrit « package_upgrade: true » tant que
+# l'option n'est pas définie (QemuServer/Cloudinit.pm). Avec dix VM en même
+# temps, c'est de longues minutes de verrous d'apt sur chacune au premier
+# démarrage. Les mises à jour automatiques sont posées par le durcissement.
 qm set "$VMID" --boot 'order=scsi0'
 
 etape "Démarrage et attente du déverrouillage (Clevis → Tang) puis de SSH"
