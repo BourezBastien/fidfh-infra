@@ -63,11 +63,11 @@ export FIDFH_ROLE="$ROLE" FIDFH_IP="$IP"
 # Exécute dans la VM, en root, les variables FIDFH_* transmises ; l'entrée
 # standard passe (scripts envoyés par « bash -s », archives par tar).
 # Un seul argument commande : seul ce qui suit « sudo » tourne en root. Plusieurs
-# commandes, des redirections, « && », « ; », « || » vont dans « sh -c '…' » :
-# posés à côté, ils seraient lus par le shell de « bastien », hors sudo (un
-# « cd » n'est pas une commande pour sudo ; un « && chmod » s'exécuterait sans
-# droit). « cd dossier ; bash script.sh » passe : « cd » est fait par le shell,
-# sudo conserve le dossier courant.
+# commandes, des redirections, « && », « ; », « || », un « cd », vont dans
+# « sh -c '…' » : posés à côté, ils seraient lus par le shell de « bastien »,
+# hors sudo (un « cd » n'est pas une commande que « sudo » peut lancer ; un
+# « && chmod » s'exécuterait sans droit ; une étoile serait développée dans son
+# dossier personnel, pas dans celui de la pile).
 vm_ssh() {
 	ssh -i "$AUTOMATION_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
 		-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN_HOSTS" \
@@ -116,7 +116,7 @@ echo "  pare-feu, sshd par clé, fail2ban, CrowdSec, node_exporter : appliqués"
 etape "Docker et briques communes"
 vm_ssh "sh -c 'mkdir -p /opt/fidfh && chmod 700 /opt/fidfh'"
 tar -C "$REPO_DIR/stacks" -cf - common "$STACK" | vm_ssh "tar -xf - -C /opt/fidfh"
-vm_ssh "cd /opt/fidfh/common; bash install-commun.sh"
+vm_ssh "sh -c 'cd /opt/fidfh/common && bash install-commun.sh'"
 
 # --- 4. Secrets partagés et faisceau de confiance ---------------------------------
 # Les secrets que d'autres piles ont déclarés (clients SSO) sont apportés de
@@ -172,7 +172,7 @@ apporter_faisceau
 
 # --- 5. Pile ----------------------------------------------------------------------
 etape "Installation de la pile $STACK (install.sh, dans la VM)"
-vm_ssh "cd /opt/fidfh/$STACK; bash install.sh"
+vm_ssh "sh -c 'cd /opt/fidfh/$STACK && bash install.sh'"
 
 # Racine de l'autorité locale de cette pile, s'il y en a une : relevée avant
 # les contrôles, le faisceau recomposé, puis rapporté à la VM. Les contrôles
@@ -183,7 +183,7 @@ composer_faisceau
 apporter_faisceau
 
 etape "Contrôles de la pile (check.sh, dans la VM)"
-vm_ssh "cd /opt/fidfh/$STACK; bash check.sh"
+vm_ssh "sh -c 'cd /opt/fidfh/$STACK && bash check.sh'"
 
 # Les secrets que cette pile déclare pour les autres (clients SSO) : rapportés
 # sur l'hôte, en 0600, sans sortie. Les piles qui en ont besoin les reçoivent
