@@ -81,6 +81,13 @@ if ! qm status "$VMID" >/dev/null 2>&1; then
 	FIDFH_NET1="$(fidfh_net1 "$ROLE")" bash "$REPO_DIR/scripts/factory/vm-create.sh" \
 		"$VMID" "$NAME" "$BRIDGE" "$IP" "$CORES" "$MEM" "$DISK"
 else
+	# Processeur de l'hôte, comme à la création (vm-create.sh) : les VM d'avant
+	# ce réglage ont le défaut « kvm64 », sans AES-NI ni x86-64-v2. Pris en
+	# compte au prochain démarrage de la VM.
+	if [ "$(qm config "$VMID" | awk '$1 == "cpu:" { print $2 }')" != host ]; then
+		etape "Processeur de la VM : passé à celui de l'hôte (appliqué au prochain démarrage)"
+		qm set "$VMID" --cpu host >/dev/null
+	fi
 	etat=$(qm status "$VMID" | awk '{print $2}')
 	if [ "$etat" != running ]; then
 		etape "VM arrêtée : démarrage (déverrouillage par Clevis → Tang)"

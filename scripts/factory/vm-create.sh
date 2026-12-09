@@ -238,10 +238,15 @@ if qm status "$VMID" >/dev/null 2>&1; then
 	die "la VM $VMID existe déjà"
 fi
 etape "Création de la VM $VMID ($NAME, $CORES c / ${MEM}M / ${DISK}G sur $BRIDGE en $IP)"
+# Processeur de l'hôte, pas le défaut « kvm64 » : celui-ci n'a ni AES-NI (le
+# chiffrement des disques s'en trouverait ralenti) ni les jeux d'instructions
+# x86-64-v2 qu'exigent certaines images (Keycloak : « Fatal glibc error: CPU
+# does not support x86-64-v2 »). Un seul hôte : aucune contrainte de migration.
 qm create "$VMID" \
 	--name "$NAME" \
 	--cores "$CORES" \
 	--memory "$MEM" \
+	--cpu host \
 	--scsihw virtio-scsi-pci \
 	--scsi0 "local:$DISK,format=qcow2" \
 	--net0 "virtio,bridge=$BRIDGE" \
