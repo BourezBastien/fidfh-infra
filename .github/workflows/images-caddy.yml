@@ -14,8 +14,9 @@ permissions:
   packages: write
 
 env:
-  # Même numéro que l'étiquette de l'image : la balise « 2.11.9 » seule suit
-  # les correctifs de la série, l'étiquette exacte ne bouge pas.
+  # Version exacte, la même que l'ARG du Containerfile et que l'étiquette
+  # publiée : à faire évoluer avec eux. La pile « vpn » tire cette étiquette
+  # (CADDY_IMAGE, dans son .env).
   CADDY_VERSION: 2.11.9
 
 jobs:

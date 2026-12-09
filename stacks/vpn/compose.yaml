@@ -1,0 +1,306 @@
+# Pile « vpn » : NetBird auto-hébergé, Keycloak Interne, résolveur des noms internes
+# et Caddy des noms internes. VM à deux cartes : interne (10.10.0.201 en test,
+# 10.10.0.2 en production) et DMZ (10.30.0.201 en test, 10.30.0.3 en production).
+# Paramètres : .env (modèle : .env.example), rempli par install.sh.
+#
+#   ./install.sh                        dans la VM, en root (via role.sh)
+#   ./check.sh                          contrôles, ne modifie rien
+#   docker compose logs -f caddy        émission du joker *.fidfh.org
+#   docker compose logs keycloak-config realm, clients, groupes, utilisateur de test
+#
+# Le TLS du nom public de la VM (NETBIRD_DOMAIN) est terminé par le proxy de la
+# DMZ, pas ici : celui-ci relaie tout ce nom vers l'écouteur HTTP de cette pile
+# sur l'adresse DMZ de la VM. Le Caddy d'ici termine le TLS des noms internes
+# seuls (joker *.fidfh.org, défi DNS-01 Cloudflare), sur l'adresse interne.
+#
+# PORTS PUBLIÉS PAR CETTE PILE — et ce que l'hôte doit en faire
+#
+#   port/protocole  adresse de la VM (test / prod)          atteignable depuis
+#   TCP 8080        DMZ     10.30.0.201 / 10.30.0.3         le proxy de la DMZ seulement
+#   TCP 443         interne 10.10.0.201 / 10.10.0.2         pairs NetBird, réseau interne
+#   UDP 53, TCP 53  interne 10.10.0.201 / 10.10.0.2         pairs NetBird, réseau interne
+#   UDP             aucun
+#
+# Aucun de ces ports ne demande de traduction sur l'hôte : aucun n'est public.
+#   - Le 443 public va au proxy de la DMZ, qui vient me chercher en TCP 8080 sur
+#     l'adresse DMZ de la VM (HTTP simple, en-tête Host intact, une seule adresse
+#     dans X-Forwarded-For). STUN : pas de serveur maison, donc rien en UDP ;
+#     l'UDP 3478 public reste au SFU de la visio. Les pairs annoncent
+#     stun.netbird.io (NETBIRD_STUN) et passent par le relais WebSocket, lui
+#     aussi servi à travers le proxy de la DMZ.
+#   - Le 443 et le 53 de l'adresse interne ne sortent jamais de la VM : les noms
+#     internes n'ont pas d'enregistrement DNS public, c'est voulu.
+#
+# Réseau de la pile : sous-réseau fixe, et adresse fixe pour le Caddy. Keycloak
+# ne croit les en-têtes X-Forwarded-* que de lui (KC_PROXY_TRUSTED_ADDRESSES).
+# Les autres services ne publient rien : le Caddy les joint par leur nom.
+
+name: fidfh-vpn
+
+services:
+  # --- Keycloak Interne -----------------------------------------------------
+  db:
+    # 11.8 est la série LTS de MariaDB ; 11.8.10 sa dernière révision
+    # (Docker Hub, 2026-12-09). Mêmes réglages que la pile « keycloak ».
+    image: mariadb:11.8.10
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --transaction-isolation=READ-COMMITTED
+    environment:
+      MARIADB_DATABASE: keycloak
+      MARIADB_USER: keycloak
+      MARIADB_PASSWORD: ${KC_DB_PASSWORD:?}
+      MARIADB_ROOT_PASSWORD: ${KC_DB_ROOT_PASSWORD:?}
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - keycloak-db:/var/lib/mysql
+
+  keycloak:
+    # Image officielle, non optimisée : « start » reconstruit au démarrage si
+    # une option de build a changé (KC_HEALTH_ENABLED en est une). Pas de port
+    # publié : le Caddy de la pile le joint par son nom.
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: unless-stopped
+    command: ["start"]
+    environment:
+      # Adresse publique fixe, chemin compris (hostname v2 : le chemin fait
+      # partie de l'URL, c'était « --hostname-path » en v1). C'est l'émetteur
+      # des jetons : https://test-vpn.fidfh.org/auth en test.
+      KC_HOSTNAME: ${KC_HOSTNAME:?KC_HOSTNAME absent du .env}
+      KC_HOSTNAME_STRICT: "true"
+      # Servi sous /auth derrière le Caddy.
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      # Seul le Caddy de la pile est cru quand il donne l'adresse du visiteur
+      # et le schéma https.
+      KC_PROXY_TRUSTED_ADDRESSES: ${KC_PROXY_TRUSTED_ADDRESSES:?KC_PROXY_TRUSTED_ADDRESSES absent du .env}
+      KC_DB: mariadb
+      KC_DB_URL: jdbc:mariadb://db:3306/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:?}
+      # Administrateur initial, toujours requis au premier démarrage.
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:?}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
+      # Point de contrôle « ready » sur le port d'administration 9000.
+      KC_HEALTH_ENABLED: "true"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf "GET /health/ready HTTP/1.0\r\n\r\n" >&3 && grep -q "200 OK" <&3'
+      start_period: 90s
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  keycloak-config:
+    # Un seul passage à chaque « up » : il règle le realm, les clients, les
+    # groupes et l'utilisateur de test, puis s'arrête. Idempotent.
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: "no"
+    user: "0"
+    entrypoint: ["bash", "/travail/configure-realm.sh"]
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080/auth
+      KEYCLOAK_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:?}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-fidfh-interne}
+      FIDFH_ENV: ${FIDFH_ENV:?FIDFH_ENV absent du .env}
+      FIDFH_FQDN_SUITE: ${FIDFH_FQDN_SUITE:?}
+      FIDFH_FQDN_INTRANET: ${FIDFH_FQDN_INTRANET:?}
+      FIDFH_FQDN_MONITORING: ${FIDFH_FQDN_MONITORING:?}
+      NETBIRD_DOMAIN: ${NETBIRD_DOMAIN:?}
+      # Secrets des clients SSO, les mêmes qui partent aux autres piles.
+      SSO_INTERNE_FRAPPE: ${SSO_INTERNE_FRAPPE:?}
+      SSO_INTERNE_DRUPAL: ${SSO_INTERNE_DRUPAL:?}
+      SSO_INTERNE_GRAFANA: ${SSO_INTERNE_GRAFANA:?}
+      SSO_INTERNE_NETBIRD: ${SSO_INTERNE_NETBIRD:?}
+      # Utilisateur de test : seulement quand FIDFH_ENV vaut test.
+      TEST_ALICE_EMAIL: ${TEST_ALICE_EMAIL:-}
+      TEST_ALICE_PASSWORD: ${TEST_ALICE_PASSWORD:-}
+    volumes:
+      - ./configure-realm.sh:/travail/configure-realm.sh:ro
+    depends_on:
+      keycloak:
+        condition: service_healthy
+
+  # --- NetBird --------------------------------------------------------------
+  # Images officielles de la publication v0.85.0 de netbirdio/netbird
+  # (2026-12-07). Le tableau de bord a sa propre numérotation : v2.101.0,
+  # publiée le même jour.
+
+  management:
+    # La configuration vient de management.json, rendu par install.sh (il
+    # contient des secrets). Le service écoute en HTTP simple sur le port 80 :
+    # HTTP et gRPC partagent ce port, le TLS est terminé par les proxys.
+    image: netbirdio/management:0.85.0
+    restart: unless-stopped
+    command: [
+      "--port", "80",
+      "--log-file", "console",
+      "--log-level", "info",
+      "--disable-anonymous-metrics=true",
+      "--single-account-mode-domain=${NETBIRD_DOMAIN}",
+      "--dns-domain=${NETBIRD_DNS_DOMAIN:-netbird.selfhosted}"
+    ]
+    volumes:
+      - netbird-management:/var/lib/netbird
+      - ./management.json:/etc/netbird/management.json:ro
+    # Le nom public est résolu vers le proxy de la DMZ : la configuration
+    # OIDC, les clés et l'API d'administration de Keycloak sont des URL
+    # https de ce nom, et le trajet reste dans la DMZ. Comme pour la pile
+    # Frappe (README, « extra_hosts »), sans dépendre d'un retour NAT.
+    extra_hosts:
+      - "${NETBIRD_DOMAIN}:${DMZ_PROXY_IP:?DMZ_PROXY_IP absent du .env}"
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      # Image Ubuntu : bash est disponible. « /api/ » répond dès que le
+      # service sert ; le contrôle strict est dans check.sh.
+      test:
+        - CMD-SHELL
+        - >-
+          /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/80 &&
+          printf "GET /api/ HTTP/1.0\r\n\r\n" >&3 && grep -q "^HTTP/1." <&3'
+      start_period: 30s
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  signal:
+    # WebSocket de signal sur le port 80, gRPC sur le port 10000.
+    image: netbirdio/signal:0.85.0
+    restart: unless-stopped
+    command: ["--port", "80", "--log-file", "console"]
+
+  relay:
+    # Relais WebSocket des pairs qui ne se joignent pas directement. Il
+    # s'annonce sous le nom public, derrière les proxys.
+    image: netbirdio/relay:0.85.0
+    restart: unless-stopped
+    environment:
+      NB_LOG_LEVEL: info
+      NB_LISTEN_ADDRESS: ":80"
+      NB_EXPOSED_ADDRESS: rels://${NETBIRD_DOMAIN}:443
+      NB_AUTH_SECRET: ${NETBIRD_RELAY_SECRET:?}
+
+  dashboard:
+    # Tableau de bord, servi par le Caddy sur « /* ». Il est joint depuis le
+    # navigateur : les adresses sont celles du nom public. Client public,
+    # sans secret (un secret servi à un navigateur n'en est pas un).
+    image: netbirdio/dashboard:v2.101.0
+    restart: unless-stopped
+    environment:
+      NETBIRD_MGMT_API_ENDPOINT: https://${NETBIRD_DOMAIN}
+      NETBIRD_MGMT_GRPC_API_ENDPOINT: https://${NETBIRD_DOMAIN}
+      NETBIRD_TOKEN_SOURCE: accessToken
+      AUTH_AUDIENCE: netbird_client
+      AUTH_CLIENT_ID: netbird_client
+      AUTH_AUTHORITY: ${KC_ISSUER:?KC_ISSUER absent du .env}
+      AUTH_REDIRECT_URI: /nb-auth
+      AUTH_SILENT_REDIRECT_URI: /nb-silent-auth
+      AUTH_SUPPORTED_SCOPES: openid profile email offline_access api
+      USE_AUTH0: "false"
+      # Derrière un proxy : ni TLS ni certificat ici.
+      NGINX_SSL_PORT: "443"
+      LETSENCRYPT_DOMAIN: none
+
+  # --- Résolveur des noms internes -------------------------------------------
+  dns:
+    # CoreDNS répond pour les trois noms internes, qui n'existent nulle part
+    # ailleurs (Corefile). Un groupe de serveurs de noms NetBird y envoie les
+    # requêtes des pairs : setup-key.sh le crée. Port 5353 dans le conteneur,
+    # 53 sur l'adresse interne de la VM : le service n'a pas besoin d'être
+    # root pour lier un port privilégié.
+    image: coredns/coredns:1.15.0
+    restart: unless-stopped
+    command: ["-conf", "/etc/coredns/Corefile"]
+    environment:
+      FIDFH_FQDN_INTRANET: ${FIDFH_FQDN_INTRANET:?}
+      FIDFH_IP_INTRANET: ${FIDFH_IP_INTRANET:?}
+      FIDFH_FQDN_SUITE: ${FIDFH_FQDN_SUITE:?}
+      FIDFH_IP_SUITE: ${FIDFH_IP_SUITE:?}
+      FIDFH_FQDN_MONITORING: ${FIDFH_FQDN_MONITORING:?}
+      FIDFH_IP_MONITORING: ${FIDFH_IP_MONITORING:?}
+    ports:
+      - target: 5353
+        host_ip: ${FIDFH_IP:?FIDFH_IP absent du .env}
+        published: "53"
+        protocol: udp
+      - target: 5353
+        host_ip: ${FIDFH_IP:?FIDFH_IP absent du .env}
+        published: "53"
+        protocol: tcp
+    volumes:
+      - ./Corefile:/etc/coredns/Corefile:ro
+
+  # --- Caddy : inverseur des noms internes et écouteur du nom public ---------
+  caddy:
+    # Image de la pile, construite par la CI : caddy:2.11.9 officiel + module
+    # DNS Cloudflare (images/caddy/Containerfile).
+    image: ${CADDY_IMAGE:?CADDY_IMAGE absent du .env}
+    restart: unless-stopped
+    environment:
+      # Secret lu par le module Cloudflare pour le défi DNS-01. Jamais affiché.
+      CF_API_TOKEN: ${CF_API_TOKEN:?}
+      NETBIRD_DOMAIN: ${NETBIRD_DOMAIN:?}
+      FIDFH_DOMAIN: fidfh.org
+      # Seul proxy cru : celui de la DMZ, qui envoie l'adresse du visiteur.
+      DMZ_PROXY_IP: ${DMZ_PROXY_IP:?}
+      KEYCLOAK_ADMIN_CIDRS: ${KEYCLOAK_ADMIN_CIDRS:?}
+      FIDFH_FQDN_INTRANET: ${FIDFH_FQDN_INTRANET:?}
+      UPSTREAM_INTRANET: ${UPSTREAM_INTRANET:?}
+      FIDFH_FQDN_SUITE: ${FIDFH_FQDN_SUITE:?}
+      UPSTREAM_SUITE: ${UPSTREAM_SUITE:?}
+      FIDFH_FQDN_MONITORING: ${FIDFH_FQDN_MONITORING:?}
+      UPSTREAM_MONITORING: ${UPSTREAM_MONITORING:?}
+    healthcheck:
+      # Point de contrôle de l'image officielle : l'API d'administration.
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:2019/config/"]
+      start_period: 30s
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    ports:
+      # Écouteur du nom public : le proxy de la DMZ seul l'atteint.
+      - target: 8080
+        host_ip: ${FIDFH_IP_DMZ:?FIDFH_IP_DMZ absent du .env}
+        published: "8080"
+        protocol: tcp
+      # Noms internes, en TLS : adresse interne de la VM seulement.
+      - target: 443
+        host_ip: ${FIDFH_IP:?FIDFH_IP absent du .env}
+        published: "443"
+        protocol: tcp
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      default:
+        ipv4_address: ${FIDFH_CADDY_IP:?FIDFH_CADDY_IP absent du .env}
+
+volumes:
+  keycloak-db:
+  netbird-management:
+  caddy_data:
+  caddy_config:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${FIDFH_NET_SUBNET:?FIDFH_NET_SUBNET absent du .env}

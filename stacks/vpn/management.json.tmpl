@@ -1,0 +1,79 @@
+{
+    "Stuns": [
+        {
+            "Proto": "udp",
+            "URI": "__NETBIRD_STUN__",
+            "Username": "",
+            "Password": null
+        }
+    ],
+    "Relay": {
+        "Addresses": ["rels://__NETBIRD_DOMAIN__:443"],
+        "CredentialsTTL": "24h",
+        "Secret": "__NETBIRD_RELAY_SECRET__"
+    },
+    "Signal": {
+        "Proto": "http",
+        "URI": "__NETBIRD_DOMAIN__:443",
+        "Username": "",
+        "Password": null
+    },
+    "ReverseProxy": {
+        "TrustedHTTPProxies": [],
+        "TrustedHTTPProxiesCount": 0,
+        "TrustedPeers": []
+    },
+    "DisableDefaultPolicy": false,
+    "Datadir": "",
+    "DataStoreEncryptionKey": "__NETBIRD_DATASTORE_KEY__",
+    "HttpConfig": {
+        "AuthIssuer": "__KC_ISSUER__",
+        "AuthAudience": "netbird_client",
+        "AuthKeysLocation": "__KC_JWKS__",
+        "AuthUserIDClaim": "sub",
+        "IdpSignKeyRefreshEnabled": false,
+        "OIDCConfigEndpoint": "__KC_ISSUER__/.well-known/openid-configuration"
+    },
+    "IdpManagerConfig": {
+        "ManagerType": "keycloak",
+        "ClientConfig": {
+            "Issuer": "__KC_ISSUER__",
+            "TokenEndpoint": "__KC_TOKEN_ENDPOINT__",
+            "ClientID": "netbird_backend",
+            "ClientSecret": "__SSO_INTERNE_NETBIRD__",
+            "GrantType": "client_credentials"
+        },
+        "ExtraConfig": {
+            "AdminEndpoint": "__KC_ADMIN_REALM__"
+        }
+    },
+    "DeviceAuthorizationFlow": {
+        "Provider": "none",
+        "ProviderConfig": {
+            "Audience": "",
+            "AuthorizationEndpoint": "",
+            "Domain": "",
+            "ClientID": "",
+            "ClientSecret": "",
+            "TokenEndpoint": "",
+            "DeviceAuthEndpoint": "",
+            "Scope": "",
+            "UseIDToken": false,
+            "RedirectURLs": null
+        }
+    },
+    "PKCEAuthorizationFlow": {
+        "ProviderConfig": {
+            "ClientID": "netbird_client",
+            "ClientSecret": "",
+            "Audience": "netbird_client",
+            "TokenEndpoint": "__KC_TOKEN_ENDPOINT__",
+            "AuthorizationEndpoint": "__KC_AUTH_ENDPOINT__",
+            "Scope": "openid profile email offline_access",
+            "RedirectURLs": ["http://localhost:53000"],
+            "UseIDToken": false,
+            "DisablePromptLogin": false,
+            "LoginFlag": 0
+        }
+    }
+}

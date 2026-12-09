@@ -1,0 +1,162 @@
+# Caddy de la pile « vpn » — deux écouteurs, deux adresses de la VM.
+#
+# 1. Le nom public de la VM (NETBIRD_DOMAIN, ex. test-vpn.fidfh.org), en HTTP
+#    simple sur le port 8080, publié sur l'adresse DMZ de la VM. C'est
+#    l'écouteur du proxy de la DMZ : celui-ci termine le TLS et relaie tout ce
+#    nom jusqu'ici, l'en-tête Host intact et une seule adresse (celle du
+#    visiteur) dans X-Forwarded-For. Deux services s'y partagent les chemins :
+#      /auth/*   Keycloak Interne (servi sous ce chemin, KC_HTTP_RELATIVE_PATH)
+#      le reste  NetBird : chemins et ports de sa documentation « Advanced:
+#                reverse proxy », pour des services en HTTP sur leur réseau.
+#
+# 2. Les noms internes (intranet, suite, monitoring ; préfixés en test), en TLS
+#    sur le port 443, publié sur l'adresse interne de la VM seule. Un seul
+#    certificat, joker *.fidfh.org, obtenu par le défi DNS-01 de Cloudflare
+#    (module de l'image, jeton CF_API_TOKEN dans l'environnement du conteneur).
+#    Ces noms n'ont pas d'enregistrement DNS public, c'est voulu : seuls les
+#    pairs NetBird les résolvent (résolveur de la pile, puis groupe de serveurs
+#    de noms NetBird créé par setup-key.sh).
+#
+# Adresses du visiteur. Caddy les calcule une seule fois : il ne croit
+# X-Forwarded-For que venant d'un proxy déclaré (le proxy de la DMZ, seul), et
+# envoie à l'application cette adresse seule, dans X-Forwarded-For. Le schéma
+# https est redonné explicitement : l'écouteur du nom public parle HTTP simple,
+# et l'application en amont (Keycloak le premier) ne doit pas en déduire autre
+# chose. {client_ip} est le nom court de cette adresse, depuis Caddy 2.10.
+#
+# Pas de directive bind : le Caddy est un conteneur, il ne peut pas lier une
+# adresse de la VM. L'équivalent est dans compose.yaml : chaque écouteur est
+# publié sur une seule adresse (8080 sur l'adresse DMZ, 443 sur l'adresse
+# interne).
+#
+# Les adresses en amont viennent de .env (modèle : .env.example). Contrôle
+# avant mise en service :
+#   docker compose run --rm caddy caddy validate --config /etc/caddy/Caddyfile
+{
+	servers {
+		# h1 : HTTP/1.1, comme pour tout écouteur. h2 : HTTP/2 sur le TLS des
+		# noms internes. h2c : HTTP/2 en clair, que le proxy de la DMZ peut
+		# employer pour le gRPC de NetBird. Les deux, sur le même port 8080.
+		protocols h1 h2 h2c
+
+		# Proxies en amont dont les en-têtes sont crus : le proxy de la DMZ seul.
+		trusted_proxies static {$DMZ_PROXY_IP}
+		client_ip_headers X-Forwarded-For
+	}
+}
+
+# --- Écouteur du nom public : Keycloak Interne et NetBird ----------------------
+# Le chemin /auth arrive intact : Keycloak est servi sous ce chemin.
+
+http://{$NETBIRD_DOMAIN}:8080 {
+	# La racine du chemin mène à la barre finale, comme le fait Keycloak.
+	@racine path /auth
+	redir @racine https://{$NETBIRD_DOMAIN}/auth/ 308
+
+	# Console d'administration et realm master de Keycloak Interne : refusés
+	# hors des adresses de KEYCLOAK_ADMIN_CIDRS (la VM elle-même : le service
+	# d'annuaire de NetBird appelle cette API — et les réseaux de la VM).
+	# Ordre des directives : Caddy range respond avant reverse_proxy ; « refuser,
+	# puis servir » s'écrit donc dans un « handle », par « not client_ip ».
+	@admin path /auth/admin /auth/admin/* /auth/realms/master/*
+	handle @admin {
+		@denied not client_ip {$KEYCLOAK_ADMIN_CIDRS}
+		respond @denied 403
+		reverse_proxy keycloak:8080 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
+	}
+
+	# Le reste de /auth : pages de connexion, jetons, découverte OpenID.
+	reverse_proxy /auth/* keycloak:8080 {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+	}
+
+	# NetBird. Chemins et ports de la documentation NetBird « Advanced: reverse
+	# proxy », pour des services en HTTP sur leur réseau. Le gRPC part en h2c
+	# vers un service qui parle HTTP/2 sans TLS. Les connexions gRPC et
+	# WebSocket sont longues : Caddy ne leur impose pas de délai (une réponse
+	# sans longueur connue est envoyée au fur et à mesure).
+	reverse_proxy /relay* relay:80 {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+	}
+	reverse_proxy /ws-proxy/signal* signal:80 {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+	}
+	reverse_proxy /signalexchange.SignalExchange/* h2c://signal:10000 {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+	}
+	reverse_proxy /api/* management:80 {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+	}
+	reverse_proxy /ws-proxy/management* management:80 {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+	}
+	reverse_proxy /management.ManagementService/* h2c://management:80 {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+	}
+	reverse_proxy /management.ProxyService/* h2c://management:80 {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+	}
+	reverse_proxy /oauth2/* management:80 {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+	}
+
+	# Tout le reste : le tableau de bord.
+	reverse_proxy /* dashboard:80 {
+		header_up X-Forwarded-For {client_ip}
+		header_up X-Forwarded-Proto https
+	}
+}
+
+# --- Noms internes : un nom, un service ---------------------------------------
+# Le visiteur vient directement (pair NetBird ou réseau interne) : son adresse
+# est celle de la connexion, sans proxy en amont. L'en-tête Host intact sert au
+# service en amont à se reconnaître.
+
+*.{$FIDFH_DOMAIN} {
+	# Joker par le défi DNS-01 Cloudflare. Le jeton est dans l'environnement du
+	# conteneur (CF_API_TOKEN), jamais dans ce fichier.
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+
+	# Intranet (Drupal, VM drupal-int).
+	@intranet host {$FIDFH_FQDN_INTRANET}
+	handle @intranet {
+		reverse_proxy {$UPSTREAM_INTRANET} {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# Suite (Frappe : Suite, Raven interne, VM frappe-int).
+	@suite host {$FIDFH_FQDN_SUITE}
+	handle @suite {
+		reverse_proxy {$UPSTREAM_SUITE} {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# Supervision (Grafana, VM monitoring).
+	@monitoring host {$FIDFH_FQDN_MONITORING}
+	handle @monitoring {
+		reverse_proxy {$UPSTREAM_MONITORING} {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# Tout autre nom de la zone, sur cet écouteur : rien à servir.
+	handle {
+		respond 404
+	}
+}

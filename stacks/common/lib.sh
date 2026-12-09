@@ -14,6 +14,8 @@ export DEBIAN_FRONTEND=noninteractive
 die() { echo "ERREUR : $*" >&2; exit 1; }
 etape() { echo "== $*"; }
 ok() { echo "  OK  $*"; }
+# Chaque « ko » compte : fidfh_resume sort en erreur s'il y en a un.
+FIDFH_ECHECS=${FIDFH_ECHECS:-0}
 ko() { echo "  ECHEC  $*" >&2; FIDFH_ECHECS=$((FIDFH_ECHECS + 1)); }
 fidfh_resume() {
 	if [ "${FIDFH_ECHECS:-0}" -gt 0 ]; then

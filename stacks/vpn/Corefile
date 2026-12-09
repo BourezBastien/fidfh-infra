@@ -1,0 +1,29 @@
+# CoreDNS — résolveur des noms internes de la pile « vpn ».
+#
+# Les noms internes (intranet, suite, monitoring ; préfixés en test) n'existent
+# dans aucun DNS public : c'est voulu. Ce résolveur est le seul à les connaître.
+# Il écoute sur le port 5353 du conteneur, publié en 53 sur l'adresse interne
+# de la VM (compose.yaml). Un groupe de serveurs de noms NetBird, avec ces trois
+# noms en « match domains », y envoie les requêtes des pairs : setup-key.sh le
+# crée. Tout autre nom continue vers le résolveur habituel du poste.
+#
+# Syntaxe : module « hosts » de CoreDNS, entrées en ligne « adresse nom ». Les
+# valeurs viennent de l'environnement du conteneur ({$VAR}), lui-même rempli
+# depuis .env : rien à générer, un seul fichier.
+#
+#   ttl 30       les pairs réapprennent vite une adresse changée
+#   no_reverse   aucune réponse en résolution inverse
+# Sans « fallthrough » : un nom inconnu de la zone reste sans réponse ici
+# (il n'est jamais envoyé à ce résolveur, ses match domains sont exacts).
+
+fidfh.org:5353 {
+	hosts {
+		{$FIDFH_IP_INTRANET} {$FIDFH_FQDN_INTRANET}
+		{$FIDFH_IP_SUITE} {$FIDFH_FQDN_SUITE}
+		{$FIDFH_IP_MONITORING} {$FIDFH_FQDN_MONITORING}
+		ttl 30
+		no_reverse
+	}
+	errors
+	cache
+}

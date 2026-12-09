@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+#
+# Pile « vpn » — installation et mise à jour, exécuté en root DANS la VM par
+# role.sh (scripts/role.sh vpn test). Répertoire courant : /opt/fidfh/vpn.
+# Idempotent : le relancer met à jour, sans perdre les secrets ni les données.
+#
+#   1. paramètres : .env depuis .env.example ; adresses et noms calculés par
+#      stacks/common/lib.sh ; secrets tirés au hasard la première fois ;
+#   2. management.json rendu depuis son modèle (il contient des secrets) ;
+#   3. docker compose up -d ;
+#   4. attente des points de contrôle, puis réglage du realm par le service
+#      « keycloak-config » (configure-realm.sh) ;
+#   5. premiers contrôles ; secrets des clients SSO exportés pour les autres
+#      piles dans /opt/fidfh/.secrets-export.env.
+#
+# S'arrête, avec un message, s'il manque CF_API_TOKEN : le défi DNS-01 du
+# certificat joker en a besoin. Le jeton vient de l'environnement (exporté par
+# role.sh) ou du .env ; il n'est jamais affiché.
+#
+# Aucun secret à l'écran. Reste à faire ensuite, à la main : la première
+# connexion d'un administrateur au tableau de bord NetBird, puis la clé de mise
+# en route et la résolution des noms internes (setup-key.sh).
+
+set -euo pipefail
+. /opt/fidfh/common/lib.sh
+FIDFH_ECHECS=0
+
+[ "$(id -u)" = 0 ] || die "à lancer en root dans la VM"
+command -v docker >/dev/null || die "docker est requis dans la VM"
+command -v openssl >/dev/null || die "openssl est requis pour tirer les secrets au hasard"
+command -v curl >/dev/null || die "curl est requis"
+[ -d /opt/fidfh ] || die "/opt/fidfh absent : la pile n'est pas à sa place"
+for fichier in .env.example compose.yaml Caddyfile Corefile management.json.tmpl configure-realm.sh; do
+	[ -f "$fichier" ] || die "$fichier introuvable dans $(pwd)"
+done
+
+# Secrets partagés apportés par role.sh (/opt/fidfh/.secrets.env). La pile
+# n'en consomme pas, à une exception près : CF_API_TOKEN peut y être apporté
+# (un fichier de l'hôte, /root/fidfh/secrets/<environnement>/) plutôt qu'écrit
+# à la main dans le .env de la VM. Le fichier ne contient aucun secret de cette
+# pile qu'elle n'ait déjà.
+fidfh_secrets_partages
+
+# compose_up manque aux premières versions de lib.sh : même commande, en local.
+# Une version apportée par lib.sh l'emporte.
+if ! declare -F compose_up >/dev/null; then
+	compose_up() { docker compose up -d --remove-orphans; }
+fi
+
+# rendre MODÈLE SORTIE nom valeur [nom valeur…] : écrit SORTIE en remplaçant
+# chaque « __nom__ » du modèle par sa valeur. Bash seul : aucune valeur ne
+# passe par sed, donc base64, barres obliques et espaces sont sans effet.
+rendre() {
+	local modele=$1 sortie=$2
+	shift 2
+	local -a paires=("$@")
+	local ligne nom valeur i
+	# Bash 5.2 : sans cela, un « & » dans une valeur serait remplacé par le
+	# texte reconnu. Aucune valeur n'en contient ; par principe.
+	shopt -u patsub_replacement 2>/dev/null || true
+	# Le fichier naît avec les secrets dedans : créé sous umask 077.
+	(
+		umask 077
+		while IFS= read -r ligne || [ -n "$ligne" ]; do
+			for ((i = 0; i < ${#paires[@]}; i += 2)); do
+				nom=${paires[i]} valeur=${paires[i + 1]}
+				ligne=${ligne//"__${nom}__"/$valeur}
+			done
+			printf '%s\n' "$ligne"
+		done <"$modele" >"$sortie.nouveau"
+	)
+	mv "$sortie.nouveau" "$sortie"
+}
+
+# code_ecouteur CHEMIN [options curl] : code HTTP d'une requête à l'écouteur du
+# nom public, avec son en-tête Host (le proxy de la DMZ fait de même en TLS).
+code_ecouteur() {
+	local chemin=$1
+	shift
+	curl -s -o /dev/null -m 15 -w '%{http_code}' \
+		-H "Host: ${NETBIRD_DOMAIN}" "$@" "http://${FIDFH_IP_DMZ}:8080${chemin}" || true
+}
+
+etape "Paramètres"
+env_init
+
+REALM=$(env_get KEYCLOAK_REALM)
+[ -n "$REALM" ] || REALM=fidfh-interne
+env_set KEYCLOAK_REALM "$REALM"
+
+env_set FIDFH_ENV "$FIDFH_ENV"
+env_set NETBIRD_DOMAIN "$(fidfh_fqdn vpn)"
+FIDFH_IP=$(fidfh_ip vpn)
+FIDFH_IP_DMZ=$(fidfh_ip vpn-dmz)
+env_set FIDFH_IP "$FIDFH_IP"
+env_set FIDFH_IP_DMZ "$FIDFH_IP_DMZ"
+DMZ_PROXY_IP=$(fidfh_ip proxy)
+env_set DMZ_PROXY_IP "$DMZ_PROXY_IP"
+NETBIRD_DOMAIN=$(env_get NETBIRD_DOMAIN)
+
+# Keycloak : émetteur des jetons et adresses dont il faut qu'il se voie.
+env_set KC_HOSTNAME "https://${NETBIRD_DOMAIN}/auth"
+env_set KC_ISSUER "https://${NETBIRD_DOMAIN}/auth/realms/${REALM}"
+# Seul le Caddy de la pile lui parle : il est à l'adresse fixe du réseau Docker.
+if [ -z "$(env_get FIDFH_CADDY_IP)" ]; then env_set FIDFH_CADDY_IP 10.252.252.250; fi
+if [ -z "$(env_get FIDFH_NET_SUBNET)" ]; then env_set FIDFH_NET_SUBNET 10.252.252.0/24; fi
+env_set KC_PROXY_TRUSTED_ADDRESSES "$(env_get FIDFH_CADDY_IP)"
+
+# Console d'administration de Keycloak Interne : la VM elle-même (le service
+# d'annuaire de NetBird y passe par le proxy de la DMZ, donc avec l'adresse de
+# la VM pour visiteur), les deux réseaux de la VM, la plage des pairs NetBird
+# (même règle que sur le proxy de la DMZ), et ce qu'on y ajoute.
+adresses_admin=("${FIDFH_IP_DMZ}/32" "${FIDFH_IP}/32" "${FIDFH_IP%.*}.0/24" "${FIDFH_IP_DMZ%.*}.0/24" "100.64.0.0/10")
+read -r -a extra <<<"$(env_get KEYCLOAK_ADMIN_CIDRS_EXTRA)" || true
+for adresse in ${extra[@]+"${extra[@]}"}; do adresses_admin+=("$adresse"); done
+env_set KEYCLOAK_ADMIN_CIDRS "${adresses_admin[*]}"
+
+# Noms internes et services en amont.
+env_set FIDFH_FQDN_INTRANET "$(fidfh_fqdn intranet)"
+env_set FIDFH_IP_INTRANET "$(fidfh_ip drupal-int)"
+env_set UPSTREAM_INTRANET "$(fidfh_ip drupal-int):8080"
+env_set FIDFH_FQDN_SUITE "$(fidfh_fqdn suite)"
+env_set FIDFH_IP_SUITE "$(fidfh_ip frappe-int)"
+env_set UPSTREAM_SUITE "$(fidfh_ip frappe-int):8080"
+env_set FIDFH_FQDN_MONITORING "$(fidfh_fqdn monitoring)"
+env_set FIDFH_IP_MONITORING "$(fidfh_ip monitoring)"
+port_monitoring=$(env_get MONITORING_PORT)
+[ -n "$port_monitoring" ] || port_monitoring=3000
+env_set MONITORING_PORT "$port_monitoring"
+env_set UPSTREAM_MONITORING "$(fidfh_ip monitoring):${port_monitoring}"
+
+[ -n "$(env_get NETBIRD_STUN)" ] || env_set NETBIRD_STUN "stun:stun.netbird.io:443"
+
+# --- Jeton Cloudflare --------------------------------------------------------
+# Obligatoire : défi DNS-01 du joker *.fidfh.org. L'environnement d'abord
+# (role.sh peut l'apporter), le .env ensuite.
+if [ -z "$(env_get CF_API_TOKEN)" ] && [ -n "${CF_API_TOKEN:-}" ]; then
+	env_set CF_API_TOKEN "$CF_API_TOKEN"
+fi
+[ -n "$(env_get CF_API_TOKEN)" ] ||
+	die "renseigner CF_API_TOKEN (jeton Cloudflare DNS:Edit de la zone, à créer dans le tableau de bord) puis relancer"
+unset CF_API_TOKEN
+ok "paramètres écrits dans .env"
+
+etape "Secrets"
+# Tirés au hasard s'ils manquent, conservés sinon. Rien n'est affiché.
+for secret in KC_DB_ROOT_PASSWORD KC_DB_PASSWORD KEYCLOAK_ADMIN_PASSWORD \
+	SSO_INTERNE_FRAPPE SSO_INTERNE_DRUPAL SSO_INTERNE_GRAFANA SSO_INTERNE_NETBIRD \
+	NETBIRD_RELAY_SECRET; do
+	env_secret "$secret"
+done
+# La clé du magasin de gestion de NetBird est en base64, padding compris (Go
+# la décode en base64 standard) : pas le format hexadécimal de env_secret.
+[ -n "$(env_get NETBIRD_DATASTORE_KEY)" ] ||
+	env_set NETBIRD_DATASTORE_KEY "$(openssl rand -base64 32)"
+[ -n "$(env_get KEYCLOAK_ADMIN_USERNAME)" ] || env_set KEYCLOAK_ADMIN_USERNAME admin
+if [ "$FIDFH_ENV" = "test" ]; then env_secret TEST_ALICE_PASSWORD; fi
+ok "secrets présents dans .env (non affichés)"
+
+etape "Configuration de NetBird (management.json)"
+KC_ISSUER=$(env_get KC_ISSUER)
+rendre management.json.tmpl management.json \
+	NETBIRD_STUN "$(env_get NETBIRD_STUN)" \
+	NETBIRD_DOMAIN "$NETBIRD_DOMAIN" \
+	NETBIRD_RELAY_SECRET "$(env_get NETBIRD_RELAY_SECRET)" \
+	NETBIRD_DATASTORE_KEY "$(env_get NETBIRD_DATASTORE_KEY)" \
+	KC_ISSUER "$KC_ISSUER" \
+	KC_JWKS "${KC_ISSUER}/protocol/openid-connect/certs" \
+	KC_TOKEN_ENDPOINT "${KC_ISSUER}/protocol/openid-connect/token" \
+	KC_AUTH_ENDPOINT "${KC_ISSUER}/protocol/openid-connect/auth" \
+	KC_ADMIN_REALM "https://${NETBIRD_DOMAIN}/auth/admin/realms/${REALM}" \
+	SSO_INTERNE_NETBIRD "$(env_get SSO_INTERNE_NETBIRD)"
+if command -v python3 >/dev/null; then
+	python3 -c 'import json, sys; json.load(open(sys.argv[1]))' management.json ||
+		die "management.json n'est pas du JSON valide"
+fi
+ok "management.json rendu (0600), JSON valide"
+
+etape "Conteneurs"
+compose_up
+
+etape "Réglage du realm et des clients (keycloak-config)"
+# Un seul passage : le conteneur s'arrête normalement. Son code de sortie dit
+# si le réglage a réussi. Son journal ne contient aucun secret.
+n=0
+while :; do
+	etat=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' \
+		fidfh-vpn-keycloak-config-1 2>/dev/null || echo "absent")
+	case "$etat" in exited*) break ;; esac
+	n=$((n + 1))
+	if [ "$n" -ge 60 ]; then
+		docker compose ps --all >&2
+		die "keycloak-config ne s'est pas terminé après 300 s"
+	fi
+	sleep 5
+done
+if [ "${etat#exited }" != "0" ]; then
+	docker compose logs --tail 60 keycloak-config >&2 || true
+	die "keycloak-config a échoué (code ${etat#exited })"
+fi
+ok "realm $REALM, clients, groupes : réglés (docker compose logs keycloak-config)"
+
+wait_healthy 300 || die "conteneurs non prêts"
+ok "tous les conteneurs prêts"
+
+etape "Contrôles"
+# Attendre que chaque service réponde derrière le Caddy, puis comparer le code.
+delai=0
+until [ "$(code_ecouteur /auth/)" != "000" ] && [ "$(code_ecouteur /api/)" != "000" ]; do
+	delai=$((delai + 5))
+	[ "$delai" -lt 120 ] || break
+	sleep 5
+done
+code=$(code_ecouteur /auth/)
+if [ "$code" = "200" ]; then ok "Keycloak Interne répond sur /auth/ (200)"; else ko "Keycloak Interne sur /auth/ : code $code, 200 attendu"; fi
+code=$(code_ecouteur /api/)
+case "$code" in 2?? | 3?? | 4??) ok "API de gestion NetBird répond sur /api/ ($code)" ;; *) ko "API de gestion NetBird sur /api/ : code $code" ;; esac
+code=$(code_ecouteur /)
+case "$code" in 2?? | 3??) ok "tableau de bord NetBird répond sur / ($code)" ;; *) ko "tableau de bord NetBird sur / : code $code" ;; esac
+
+etape "Secrets partagés"
+# Lignes « NOM=valeur », lues par role.sh et apportées aux autres piles.
+# Le umask vaut dans la sous-coquille, qui crée elle-même le fichier.
+(
+	umask 077
+	{
+		printf 'SSO_INTERNE_FRAPPE=%s\n' "$(env_get SSO_INTERNE_FRAPPE)"
+		printf 'SSO_INTERNE_DRUPAL=%s\n' "$(env_get SSO_INTERNE_DRUPAL)"
+		printf 'SSO_INTERNE_GRAFANA=%s\n' "$(env_get SSO_INTERNE_GRAFANA)"
+		printf 'SSO_INTERNE_NETBIRD=%s\n' "$(env_get SSO_INTERNE_NETBIRD)"
+	} > /opt/fidfh/.secrets-export.env
+)
+chmod 600 /opt/fidfh/.secrets-export.env
+ok "4 secrets de clients exportés vers /opt/fidfh/.secrets-export.env (0600)"
+
+ok "pile « vpn » installée : https://${NETBIRD_DOMAIN}"
+echo "Ensuite, à la main :"
+echo "  1. Ouvrir https://${NETBIRD_DOMAIN} et connecter un administrateur : le premier"
+echo "     utilisateur devient administrateur du domaine NetBird."
+echo "  2. Tableau de bord → Settings → Personal access tokens → en créer un (1 jour)."
+echo "  3. NETBIRD_PAT=<jeton> ${PWD}/setup-key.sh   (ou setup-key.sh : il le demande)"
+echo "     → clé de mise en route dans .env (NETBIRD_SETUP_KEY), résolution des noms internes."
+echo "  4. Contrôles complets : ${PWD}/check.sh"
+fidfh_resume
