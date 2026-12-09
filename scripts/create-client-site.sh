@@ -225,11 +225,12 @@ fi
 # Correspondance « groupe Keycloak → Role Profile Frappe », lue par fidfh_sso à
 # chaque connexion.
 if [ -n "$SSO_ROLE_PROFILES" ]; then
+	roles_json=$(json_str "$SSO_ROLE_PROFILES")
 	dc exec -T backend bench --site "$SITE" execute json.loads \
-		--kwargs '{"s': '"$(json_str "$SSO_ROLE_PROFILES")"'}' >/dev/null ||
+		--kwargs "{\"s\": $roles_json}" >/dev/null ||
 		die "SSO_ROLE_PROFILES : objet JSON attendu, {groupe Keycloak: Role Profile Frappe}"
 	dc exec -T backend bench --site "$SITE" execute frappe.installer.update_site_config \
-		--kwargs '{"key": "sso_role_profiles", "value": json.loads('"$(json_str "$SSO_ROLE_PROFILES")"')}'
+		--kwargs "{\"key\": \"sso_role_profiles\", \"value\": json.loads($roles_json)}"
 fi
 
 # --- 3. Social Login Key ----------------------------------------------------

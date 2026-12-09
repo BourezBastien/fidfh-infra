@@ -97,7 +97,8 @@ section_services() {
 section_utilisateur() {
 	etape "Utilisateur PVE bastien@pam (interface web, avec TOTP à activer par toi)"
 	# La liste est une table Unicode : le nom est entre bordures, sans ancre possible.
-	if ! pveum user list | /usr/bin/grep -q 'bastien@pam'; then
+	users_pve=$(pveum user list 2>/dev/null || true)
+	if ! /usr/bin/grep -q 'bastien@pam' <<< "$users_pve"; then
 		pveum user add bastien@pam --comment "FIDFH : administration"
 		echo "  utilisateur créé"
 	fi
@@ -203,7 +204,8 @@ section_crowdsec() {
 		systemctl enable --now crowdsec-firewall-bouncer >/dev/null 2>&1 || systemctl restart crowdsec-firewall-bouncer
 	fi
 	systemctl is-active crowdsec >/dev/null || die "l'agent CrowdSec ne tourne pas"
-	cscli bouncers list | /usr/bin/grep -q pve-bouncer || die "bouncer pve-bouncer absent"
+	bouncers=$(cscli bouncers list 2>/dev/null || true)
+	/usr/bin/grep -q pve-bouncer <<< "$bouncers" || die "bouncer pve-bouncer absent"
 	echo "  agent actif, bouncer nftables branché (pve-bouncer)"
 	echo "  pour bloquer aussi les ports publiés des VM Docker : ajouter DOCKER-USER"
 	echo "  à iptables_chains du bouncer (fait par le durcissement de chaque VM)"
@@ -241,7 +243,8 @@ arm_disarm_timer() {
 	systemctl stop "$DISARM_TIMER" 2>/dev/null || true
 	systemd-run --on-active="${FIDFH_ARM_MIN:-3}min" --unit="${DISARM_TIMER%.timer}" \
 		bash -c 'sed -i "s/^enable: 1/enable: 0/" /etc/pve/firewall/cluster.fw' >/dev/null
-	systemctl list-timers --no-legend 2>/dev/null | /usr/bin/grep -q fidfh-firewall-disarm \
+	minuteurs=$(systemctl list-timers --no-legend 2>/dev/null || true)
+	/usr/bin/grep -q fidfh-firewall-disarm <<< "$minuteurs" \
 		|| die "le minuteur de retour arrière n'a pas été créé : armement refusé"
 }
 
@@ -249,14 +252,17 @@ section_parefeu() {
 	etape "Pare-feu Proxmox : DROP à l'entrée, armé ${FIDFH_ARM_MIN:-3} min"
 	write_firewall_rules
 	# Validation avant armement : le fichier reste désactivé si une règle
-	# ne compile pas.
-	if pve-firewall compile 2>&1 | /usr/bin/grep -qiE 'unable to parse|error'; then
-		pve-firewall compile 2>&1 | /usr/bin/grep -iE 'unable to parse|error' | head -5
+	# ne compile pas. La sortie est capturée (grosse, et grep -q en pipe
+	# sous pipefail donnerait un faux échec).
+	compile_out=$(pve-firewall compile 2>&1 || true)
+	if /usr/bin/grep -qiE 'unable to parse|error' <<< "$compile_out"; then
+		printf '%s\n' "$compile_out" | /usr/bin/grep -iE 'unable to parse|error' | head -5
 		die "les règles ne compilent pas : pare-feu laissé désactivé, rien n'est appliqué"
 	fi
 	sed -i 's/^enable: 0$/enable: 1/' "$FIREWALL"
 	pve-firewall restart >/dev/null 2>&1 || systemctl restart pve-firewall
-	pve-firewall status | /usr/bin/grep -q enabled || die "le pare-feu PVE reste désactivé"
+	etat_fw=$(pve-firewall status 2>/dev/null || true)
+	/usr/bin/grep -q enabled <<< "$etat_fw" || die "le pare-feu PVE reste désactivé"
 	arm_disarm_timer
 	echo "  règles posées et compilées : SSH et 8006 depuis $ADMIN_IP, tout depuis"
 	echo "  10.10.0.0/24 et 10.30.0.0/24, icmp ; retour arrière armé ${FIDFH_ARM_MIN:-3} min"
@@ -264,7 +270,8 @@ section_parefeu() {
 
 section_parefeu_confirme() {
 	etape "Confirmation du pare-feu"
-	if systemctl list-timers "$DISARM_TIMER" --no-legend 2>/dev/null | /usr/bin/grep -q .; then
+	minuteurs=$(systemctl list-timers "$DISARM_TIMER" --no-legend 2>/dev/null || true)
+	if /usr/bin/grep -q . <<< "$minuteurs"; then
 		systemctl stop "$DISARM_TIMER"
 		echo "  minuteur de retour arrière arrêté : les règles restent actives"
 	else

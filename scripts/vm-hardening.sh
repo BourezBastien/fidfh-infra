@@ -164,7 +164,8 @@ fi
 systemctl enable --now crowdsec >/dev/null 2>&1 || true
 systemctl enable --now crowdsec-firewall-bouncer >/dev/null 2>&1 || systemctl restart crowdsec-firewall-bouncer
 systemctl is-active crowdsec >/dev/null || die "l'agent CrowdSec ne tourne pas"
-cscli bouncers list | /usr/bin/grep -q vm-bouncer || die "bouncer vm-bouncer absent"
+bouncers=$(cscli bouncers list 2>/dev/null || true)
+/usr/bin/grep -q vm-bouncer <<< "$bouncers" || die "bouncer vm-bouncer absent"
 echo "  agent actif, bouncer nftables branché (vm-bouncer)"
 
 etape "Mises à jour de sécurité automatiques"
@@ -189,7 +190,8 @@ systemctl enable --now auditd >/dev/null 2>&1 || systemctl restart auditd
 echo "  actif (rapport lynis à la batterie S6)"
 
 etape "Contrôles"
-nft list table inet fidfh | /usr/bin/grep -q 'policy drop' || die "politique d'entrée non en refus"
+regles_nft=$(nft list table inet fidfh 2>/dev/null || true)
+/usr/bin/grep -q 'policy drop' <<< "$regles_nft" || die "politique d'entrée non en refus"
 sshd -T | /usr/bin/grep -E '^passwordauthentication no$' >/dev/null || die "sshd accepte encore les mots de passe"
 systemctl is-active fail2ban >/dev/null
 systemctl is-active crowdsec >/dev/null

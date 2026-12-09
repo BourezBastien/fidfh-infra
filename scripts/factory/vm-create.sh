@@ -185,11 +185,13 @@ CONSOLE_LOG="$FACTORY_DIR/console-$VMID.log"
 		sleep 1
 	done
 	python3 - "$CONSOLE_LOG" "/var/run/qemu-server/$VMID.serial0" <<'PYREAD'
-import socket, sys
+import socket, sys, time
 sortie = open(sys.argv[1], "ab")
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.connect(sys.argv[2])
 s.settimeout(2)
+accu = b""
+pressee = False
 while True:
 	try:
 		morceau = s.recv(65536)
@@ -197,6 +199,16 @@ while True:
 			break
 		sortie.write(morceau)
 		sortie.flush()
+		# Chien de garde : presse <Continue> sur le dialogue final si la ligne
+		# de préseed finish-install n'a pas suffi.
+		if not pressee:
+			accu += morceau
+			if len(accu) > 30000:
+				accu = accu[-30000:]
+			if b"Installation is complete" in accu:
+				time.sleep(2)
+				s.send(b"\r")
+				pressee = True
 	except socket.timeout:
 		continue
 	except OSError:
@@ -205,9 +217,15 @@ PYREAD
 ) &
 READER_PID=$!
 
-DEADLINE=$((SECONDS + TIMEOUT_INSTALL))
-while ! qm status "$VMID" 2>/dev/null | /usr/bin/grep -q 'status: stopped'; do
-	if [ "$SECONDS" -ge "$DEADLINE" ]; then
+# Attente avec compteur (SECONDS peut être hérité de l'environnement d'appel :
+# un compteur explicite est inamovible).
+ATTENTES=$((TIMEOUT_INSTALL / 10))
+n=0
+while true; do
+	etat_vm=$(qm status "$VMID" 2>/dev/null || true)
+	/usr/bin/grep -q 'status: stopped' <<< "$etat_vm" && break
+	n=$((n + 1))
+	if [ "$n" -ge "$ATTENTES" ]; then
 		echo "--- console série (dernières lignes) ---"
 		tail -n 20 "$CONSOLE_LOG" 2>/dev/null
 		die "installation trop longue (${TIMEOUT_INSTALL}s) ; console complète : $CONSOLE_LOG"
