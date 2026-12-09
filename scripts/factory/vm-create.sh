@@ -75,8 +75,8 @@ done
 # Seconde carte (facultative) : FIDFH_NET1="pont adresse" — la VM du VPN, qui
 # a un pied dans chaque zone. Sa passerelle par défaut est celle de cette
 # seconde carte ; la première n'a pas de passerelle.
-NET1_BRIDGE=${FIDFH_NET1%% *}
-NET1_IP=${FIDFH_NET1#* }
+NET1_BRIDGE=${FIDFH_NET1:-%% *}
+NET1_IP=${FIDFH_NET1:-#* }
 if [ -n "${FIDFH_NET1:-}" ]; then
 	[[ $FIDFH_NET1 == *\ * ]] || die "FIDFH_NET1 : « pont adresse » attendu"
 	need_bridge NET1_BRIDGE "$NET1_BRIDGE"
