@@ -108,8 +108,9 @@ cp -p "$INTERFACES" "$INTERFACES.avant-fidfh-$(date +%Y%m%d-%H%M%S)"
 {
 	# Le fichier sans les traductions de destination (les siennes et les
 	# anciennes), ni leurs titres, ni le bloc FIDFH d'un passage précédent.
-	# Rien à retirer n'est pas une erreur : le fichier passe tel quel.
-	{ /usr/bin/grep -vE '^[[:space:]]*(post-up|post-down)[[:space:]].*(-t nat -[AD] PREROUTING|-j DNAT)|^# [12]\. Ports ' "$INTERFACES" || true; } |
+	# Rien à retirer n'est pas une erreur : le fichier passe tel quel. Le titre
+	# de l'ancienne section de traductions part avec ses règles.
+	{ /usr/bin/grep -vE '^[[:space:]]*(post-up|post-down)[[:space:]].*(-t nat -[AD] PREROUTING|-j DNAT)|^# [12]\. Ports |^# --- REDIRECTION DU TRAFIC ENTRANT' "$INTERFACES" || true; } |
 		awk '/^# --- FIDFH : traductions de ports/ { sauter = 1 } /^# --- fin FIDFH/ { sauter = 0; next } !sauter'
 	echo '# --- FIDFH : traductions de ports (scripts/host-nat.sh <test|prod>) ---'
 	printf "post-up sh -c '%s'\n" "$commande"
@@ -118,8 +119,10 @@ cp -p "$INTERFACES" "$INTERFACES.avant-fidfh-$(date +%Y%m%d-%H%M%S)"
 
 # Analyse seule, sur le fichier proposé : le réseau n'est pas rechargé (une
 # erreur de syntaxe ne doit se découvrir qu'ici, jamais au prochain démarrage).
+# ifquery exige soit une liste d'interfaces, soit « -a » (toutes celles du
+# fichier) ; il rend 90 s'il n'a ni l'un ni l'autre.
 if command -v ifquery >/dev/null 2>&1; then
-	ifquery -i "$INTERFACES.nouveau" --format=json >/dev/null 2>&1 ||
+	ifquery -a -i "$INTERFACES.nouveau" --format=json >/dev/null 2>&1 ||
 		die "syntaxe refusée par ifquery : $INTERFACES n'est pas modifié (voir $INTERFACES.nouveau)"
 fi
 grep -qE '^iface .*' "$INTERFACES.nouveau" || die "aucune interface dans le fichier proposé : $INTERFACES n'est pas modifié"
