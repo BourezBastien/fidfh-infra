@@ -8,11 +8,11 @@
 #   fidfh-infra/tests/maquette/check-all.sh
 #
 # Il faut la maquette en marche avec son Keycloak de test, et son site créé
-# (maquette-dmz/README.md, sections 2 et 3). Compter quelques minutes : la garde
+# (docs/maquette-runbook.md, sections 2 et 3). Compter quelques minutes : la garde
 # de déconnexion y attend une minute.
 #
 # Variables d'environnement, toutes facultatives :
-#   MAQUETTE  dossier de la maquette. Défaut : le dossier voisin de fidfh-infra
+#   MAQUETTE  dossier de la maquette. Défaut : stacks/frappe de ce dépôt
 #   SITE      site testé (défaut : client1.localhost)
 #   IMAGE     identifiant attendu de l'image, 12 premiers caractères
 #   KEEP      1 : conserve le dossier de travail (pages, en-têtes, cookies)
@@ -26,7 +26,7 @@
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-MAQUETTE=${MAQUETTE:-"$(cd "$HERE/../../.." && pwd)/maquette-dmz"}
+MAQUETTE=${MAQUETTE:-"$(cd "$HERE/../.." && pwd)/stacks/frappe"}
 SITE=${SITE:-client1.localhost}
 IMAGE=${IMAGE:-}
 KEEP=${KEEP:-0}

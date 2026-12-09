@@ -1,0 +1,211 @@
+# Maquette « Zone DMZ » : Frappe v16 + payments + lms + raven en conteneurs.
+#
+# Dérivé de _ressources/frappe_docker :
+#   compose.yaml                     services Frappe et volume sites
+#   overrides/compose.mariadb.yaml   MariaDB 11.8
+#   overrides/compose.redis.yaml     Redis cache et queue
+#   overrides/compose.proxy.yaml     Traefik v3.8 devant le frontend
+#
+# Écart avec l'override amont : la route Traefik est déclarée dans un fichier de
+# configuration dynamique, créé par Compose (section « configs », contenu en
+# ligne) au lieu d'étiquettes Docker lues via le socket. Rien n'a besoin du
+# socket Docker ni d'un chemin de l'hôte, donc rien ne dépend de la façon dont
+# Kiri les expose. Les arguments de commande de Traefik ne portent que sa
+# configuration statique.
+#
+# Multi-clients : un site Frappe par hostname. Le proxy transmet tout Host et
+# nginx choisit le site (FRAPPE_SITE_NAME_HEADER=$host).
+
+name: frappe-dmz
+
+x-customizable-image: &customizable_image
+  image: ${CUSTOM_IMAGE:-frappe-dmz}:${CUSTOM_TAG:-local}
+  pull_policy: ${PULL_POLICY:-missing}
+  restart: ${RESTART_POLICY:-unless-stopped}
+
+x-depends-on-configurator: &depends_on_configurator
+  depends_on:
+    configurator:
+      condition: service_completed_successfully
+
+x-backend-defaults: &backend_defaults
+  <<: [*depends_on_configurator, *customizable_image]
+  volumes:
+    - sites:/home/frappe/frappe-bench/sites
+
+services:
+  configurator:
+    <<: *backend_defaults
+    platform: linux/amd64
+    entrypoint:
+      - bash
+      - -c
+    command:
+      - >
+        ls -1 apps > sites/apps.txt;
+        bench set-config -g db_host $$DB_HOST;
+        bench set-config -gp db_port $$DB_PORT;
+        bench set-config -g redis_cache "redis://$$REDIS_CACHE";
+        bench set-config -g redis_queue "redis://$$REDIS_QUEUE";
+        bench set-config -g redis_socketio "redis://$$REDIS_QUEUE";
+        bench set-config -gp socketio_port $$SOCKETIO_PORT;
+        bench set-config -gp chromium_path /usr/lib/chromium/chromium-headless-shell;
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      REDIS_CACHE: redis-cache:6379
+      REDIS_QUEUE: redis-queue:6379
+      SOCKETIO_PORT: 9000
+    depends_on:
+      db:
+        condition: service_healthy
+      redis-cache:
+        condition: service_started
+      redis-queue:
+        condition: service_started
+    restart: on-failure
+
+  backend:
+    <<: *backend_defaults
+    platform: linux/amd64
+    environment:
+      GUNICORN_THREADS: ${GUNICORN_THREADS:-4}
+      GUNICORN_WORKERS: ${GUNICORN_WORKERS:-2}
+      GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-120}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
+      # Connexion au fournisseur d'identité, lue par l'app fidfh_sso après chaque
+      # migrate (fidfh_sso.setup_oidc). Les noms SSO_* sont ceux de l'app ; les
+      # valeurs viennent de .env (modèle : .env.example). Le Keycloak de test
+      # déclare le même client avec les mêmes variables.
+      SSO_ISSUER_URL: ${KEYCLOAK_BASE_URL:-}
+      SSO_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-}
+      SSO_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:-}
+      SSO_SIGNUPS: ${KEYCLOAK_SIGNUPS:-Allow}
+      # Vide dans la maquette : ses sites n'ont pas la même adresse, et le
+      # script écrit host_name. En production : l'adresse publique du site.
+      SSO_SITE_URL: ${SSO_SITE_URL:-}
+
+  frontend:
+    <<: *customizable_image
+    platform: linux/amd64
+    command:
+      - nginx-entrypoint.sh
+    # SIGQUIT = nginx graceful shutdown (SIGTERM drops in-flight requests).
+    stop_signal: SIGQUIT
+    stop_grace_period: 10s
+    environment:
+      BACKEND: backend:8000
+      SOCKETIO: websocket:9000
+      NGINX_LISTEN_PORT: ${NGINX_LISTEN_PORT:-8080}
+      TRUST_UPSTREAM_FORWARDED_PROTO: ${TRUST_UPSTREAM_FORWARDED_PROTO:-on}
+      FRAPPE_SITE_NAME_HEADER: ${FRAPPE_SITE_NAME_HEADER:-$$host}
+      UPSTREAM_REAL_IP_ADDRESS: ${UPSTREAM_REAL_IP_ADDRESS:-127.0.0.1}
+      UPSTREAM_REAL_IP_HEADER: ${UPSTREAM_REAL_IP_HEADER:-X-Forwarded-For}
+      UPSTREAM_REAL_IP_RECURSIVE: ${UPSTREAM_REAL_IP_RECURSIVE:-off}
+      PROXY_READ_TIMEOUT: ${PROXY_READ_TIMEOUT:-120}
+      CLIENT_MAX_BODY_SIZE: ${CLIENT_MAX_BODY_SIZE:-50m}
+      NGINX_WORKER_SHUTDOWN_TIMEOUT: ${NGINX_WORKER_SHUTDOWN_TIMEOUT:-8s}
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+    depends_on:
+      - backend
+      - websocket
+
+  websocket:
+    <<: [*depends_on_configurator, *customizable_image]
+    platform: linux/amd64
+    command:
+      - node
+      - /home/frappe/frappe-bench/apps/frappe/socketio.js
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+
+  queue-short:
+    <<: *backend_defaults
+    platform: linux/amd64
+    command: bench worker --queue short,default
+
+  queue-long:
+    <<: *backend_defaults
+    platform: linux/amd64
+    command: bench worker --queue long,default,short
+
+  scheduler:
+    <<: *backend_defaults
+    platform: linux/amd64
+    command: bench schedule
+
+  db:
+    image: mariadb:11.8
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 5s
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-character-set-client-handshake
+      - --innodb-snapshot-isolation=OFF
+    environment:
+      # Écart avec l'amont (overrides/compose.mariadb.yaml : ${DB_PASSWORD:-123}) :
+      # sans valeur, Compose refuse la pile au lieu de démarrer MariaDB avec
+      # « 123 ». Le mot de passe root est fixé à la première initialisation du
+      # volume : une valeur par défaut silencieuse se paie plus tard.
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD_manquant_dans_.env}
+      MARIADB_AUTO_UPGRADE: 1
+    volumes:
+      - db-data:/var/lib/mysql
+
+  redis-cache:
+    image: redis:8.6-alpine
+    restart: unless-stopped
+
+  redis-queue:
+    image: redis:8.6-alpine
+    restart: unless-stopped
+    volumes:
+      - redis-queue-data:/data
+
+  proxy:
+    image: traefik:v3.8
+    restart: unless-stopped
+    command:
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.underscoreHeadersStrategy=delete
+      - --providers.file.filename=/etc/traefik/dynamic/conf.yml
+      - --log
+      - --accesslog
+    configs:
+      - source: traefik-routes
+        target: /etc/traefik/dynamic/conf.yml
+    ports:
+      # Boucle locale par défaut : mots de passe d'exemple, pas de TLS.
+      # HTTP_BIND_ADDRESS=0.0.0.0 publie sur toutes les interfaces.
+      - ${HTTP_BIND_ADDRESS:-127.0.0.1}:${HTTP_PUBLISH_PORT:-8080}:80
+    depends_on:
+      - frontend
+
+# Route unique : tout Host va au nginx Frappe, qui choisit le site.
+configs:
+  traefik-routes:
+    content: |
+      http:
+        routers:
+          frontend:
+            rule: HostRegexp(`^.+$`)
+            entryPoints:
+              - web
+            service: frontend
+        services:
+          frontend:
+            loadBalancer:
+              servers:
+                - url: http://frontend:${NGINX_LISTEN_PORT:-8080}
+
+volumes:
+  sites:
+  db-data:
+  redis-queue-data:

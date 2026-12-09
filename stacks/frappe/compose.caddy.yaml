@@ -1,0 +1,26 @@
+# Maquette « Zone DMZ » telle qu'elle tourne en production : derrière le Caddy
+# de la DMZ, sans Traefik.
+#
+# À utiliser avec compose.yaml, jamais seul, sur la VM Frappe (10.30.0.20) :
+#   docker compose -f compose.yaml -f compose.caddy.yaml up -d
+#
+# Rien d'autre ne change : même image, même volume `sites`, mêmes variables
+# (.env), même script create-client-site.sh. Deux réglages dans .env :
+#   FRAPPE_BIND_ADDRESS   adresse de la VM dans la DMZ   (ex. 10.30.0.20)
+#   UPSTREAM_REAL_IP_ADDRESS   adresse du Caddy          (ex. 10.30.0.2)
+#
+# Le TLS est terminé par le Caddy. Le nginx Frappe reçoit ses connexions en
+# HTTP, sur l'adresse de la VM : le pare-feu ne laisse arriver son port que
+# depuis le Caddy. L'en-tête Host arrive intact : c'est lui qui choisit le site.
+
+services:
+  proxy:
+    # Le routeur local de la maquette reste défini, mais sous un profil qui
+    # n'est jamais activé : il ne démarre pas.
+    profiles: ["traefik-local"]
+
+  frontend:
+    ports:
+      - target: ${NGINX_LISTEN_PORT:-8080}
+        host_ip: ${FRAPPE_BIND_ADDRESS:?}
+        published: "${FRAPPE_HTTP_PORT:-8080}"

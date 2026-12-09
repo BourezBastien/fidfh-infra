@@ -19,8 +19,8 @@ Les tests unitaires de l'app (57) sont dans son propre dépôt :
 fidfh-infra/tests/maquette/check-all.sh
 ```
 
-La pile se pilote depuis le dossier voisin `maquette-dmz` (variable
-`MAQUETTE` pour en indiquer un autre), et le site testé est `client1.localhost`
+La pile se pilote depuis `stacks/frappe` de ce dépôt (variable
+`MAQUETTE` pour en indiquer un autre dossier), et le site testé est `client1.localhost`
 (variable `SITE`). `IMAGE` fixe l'identifiant de l'image attendu.
 
 La batterie passe par des flux en curl, sans navigateur : les cookies `Secure`
@@ -84,4 +84,4 @@ le réseau : l'API est simulée. Contre Cloudflare pour de vrai, il faut le jeto
 - La pile Frappe derrière le vrai Caddy, en HTTPS.
 - Un navigateur : les flux sont simulés. Le parcours a été rejoué à la main
   dans un navigateur le 2026-12-09
-  (`../../maquette-dmz/README.md`, section 8).
+  (`../docs/maquette-runbook.md`, section 8).

@@ -8,3 +8,7 @@ __pycache__/
 
 # Copie de travail du test en chaîne : le Caddyfile aux noms remplacés.
 tests/caddy-chain/run/
+
+# État des plugins de l'agent, créé quand une commande part de ce dossier.
+.mimosa/
+.video_agent/

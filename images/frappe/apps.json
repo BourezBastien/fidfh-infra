@@ -1,0 +1,14 @@
+[
+  {
+    "url": "https://github.com/frappe/payments",
+    "branch": "v16.0.2"
+  },
+  {
+    "url": "https://github.com/frappe/lms",
+    "branch": "v16.6.0"
+  },
+  {
+    "url": "https://github.com/frappe/raven",
+    "branch": "v3.2.0"
+  }
+]

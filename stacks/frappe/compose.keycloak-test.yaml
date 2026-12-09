@@ -1,0 +1,131 @@
+# Keycloak de test de la maquette DMZ. Éphémère : le realm est importé au
+# démarrage depuis un document que Compose génère, et rien n'est persisté.
+#
+# À utiliser avec compose.yaml, jamais seul :
+#   docker compose -f compose.yaml -f compose.keycloak-test.yaml up -d
+#   docker compose -f compose.yaml -f compose.keycloak-test.yaml down
+#
+# Pourquoi cette forme (voir docs/maquette-runbook.md, section 4) : Frappe
+# emploie la même URL de realm pour le navigateur et depuis le conteneur
+# backend. Il faut donc que
+#   - les conteneurs de la pile résolvent « keycloak.localhost » vers Keycloak,
+#     d'où l'alias sur leur réseau commun ;
+#   - Windows résolve « keycloak.localhost » en boucle locale, d'où le port
+#     publié sur l'interface de boucle ;
+#   - le port soit le même dans le conteneur et sur le PC : par l'alias, seul
+#     le port du conteneur est joignable.
+#
+# HTTP seul (start-dev), sans persistance : réservé à une maquette locale.
+
+services:
+  keycloak-test:
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: unless-stopped
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?renseigner KEYCLOAK_ADMIN_PASSWORD dans .env}
+      KC_HTTP_PORT: ${KEYCLOAK_PORT:-8180}
+      KC_HEALTH_ENABLED: "true"
+    configs:
+      - source: keycloak-test-realm
+        target: /opt/keycloak/data/import/fidfh-public-realm.json
+    ports:
+      - ${HTTP_BIND_ADDRESS:-127.0.0.1}:${KEYCLOAK_PORT:-8180}:${KEYCLOAK_PORT:-8180}
+    networks:
+      default:
+        aliases:
+          - keycloak.localhost
+    healthcheck:
+      # Point de contrôle « ready » sur le port d'administration 9000.
+      test:
+        - CMD-SHELL
+        - >-
+          /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf "GET /health/ready HTTP/1.0\r\n\r\n" >&3 && grep -q "200 OK" <&3'
+      start_period: 60s
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+configs:
+  keycloak-test-realm:
+    content: |
+      {
+        "realm": "fidfh-public",
+        "enabled": true,
+        "sslRequired": "none",
+        "registrationAllowed": false,
+        "resetPasswordAllowed": false,
+        "verifyEmail": false,
+        "loginWithEmailAllowed": true,
+        "clients": [
+          {
+            "clientId": "${KEYCLOAK_CLIENT_ID}",
+            "name": "Maquette DMZ",
+            "description": "Sites Frappe de la maquette",
+            "enabled": true,
+            "protocol": "openid-connect",
+            "publicClient": false,
+            "clientAuthenticatorType": "client-secret",
+            "secret": "${KEYCLOAK_CLIENT_SECRET:?KEYCLOAK_CLIENT_SECRET_manquant_dans_.env}",
+            "standardFlowEnabled": true,
+            "fullScopeAllowed": false,
+            "implicitFlowEnabled": false,
+            "directAccessGrantsEnabled": false,
+            "redirectUris": [
+              "http://client1.localhost:${HTTP_PUBLISH_PORT:-8080}/api/method/frappe.integrations.oauth2_logins.login_via_keycloak"
+            ],
+            "webOrigins": [
+              "http://client1.localhost:${HTTP_PUBLISH_PORT:-8080}"
+            ],
+            "attributes": {
+              "post.logout.redirect.uris": "http://client1.localhost:${HTTP_PUBLISH_PORT:-8080}/*"
+            },
+            "protocolMappers": [
+              {
+                "name": "groups",
+                "protocol": "openid-connect",
+                "protocolMapper": "oidc-group-membership-mapper",
+                "consentRequired": false,
+                "config": {
+                  "claim.name": "groups",
+                  "full.path": "false",
+                  "userinfo.token.claim": "true",
+                  "id.token.claim": "true",
+                  "access.token.claim": "true",
+                  "introspection.token.claim": "false",
+                  "lightweight.claim": "false",
+                  "aggregate.attrs": "false"
+                }
+              }
+            ]
+          }
+        ],
+        "groups": [
+          {
+            "name": "lms-student",
+            "path": "/lms-student"
+          }
+        ],
+        "users": [
+          {
+            "username": "${KEYCLOAK_TEST_USERNAME}",
+            "enabled": true,
+            "emailVerified": true,
+            "firstName": "Test",
+            "lastName": "Fidfh",
+            "email": "${KEYCLOAK_TEST_EMAIL}",
+            "groups": [
+              "/lms-student"
+            ],
+            "credentials": [
+              {
+                "type": "password",
+                "value": "${KEYCLOAK_TEST_PASSWORD:?KEYCLOAK_TEST_PASSWORD_manquant_dans_.env}",
+                "temporary": false
+              }
+            ]
+          }
+        ]
+      }
