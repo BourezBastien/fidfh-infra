@@ -139,7 +139,8 @@ chmod 600 "$PRESEED"
 # --- 5. Serveur HTTP éphémère pour le préseed ---------------------------------
 etape "Service du préseed sur $GATEWAY:$SERVE_PORT"
 cd "$FACTORY_DIR"
-python3 -m http.server "$SERVE_PORT" --bind "$GATEWAY" >/dev/null 2>&1 &
+python3 -m http.server "$SERVE_PORT" --bind "$GATEWAY" >/dev/null \
+	2> "$FACTORY_DIR/http-$VMID.log" &
 HTTP_PID=$!
 trap 'kill "$HTTP_PID" "${READER_PID:-}" 2>/dev/null || true' EXIT
 sleep 1
