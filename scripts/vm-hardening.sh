@@ -55,7 +55,11 @@ sysctl --system >/dev/null
 echo "  appliqué"
 
 etape "nftables : table fidfh, entrée en refus par défaut (chaînes Docker intactes)"
-cat > /etc/nftables.d/60-fidfh.nft <<CONF
+# /etc/nftables.conf est le seul fichier que nftables.service charge au
+# démarrage : notre table y est écrite seule, SANS « flush ruleset » pour que
+# les tables de Docker survivent. L'original est conservé en .orig.
+[ -f /etc/nftables.conf.orig ] || cp -n /etc/nftables.conf /etc/nftables.conf.orig
+cat > /etc/nftables.conf <<CONF
 #!/usr/sbin/nft -f
 # FIDFH — pare-feu de la VM. Chaîne dédiée, priorité filter : elle coexiste
 # avec les tables de Docker ; un paquet est perdu si CETTE chaîne le refuse.
@@ -75,14 +79,14 @@ CONF
 		port=${paire%%@*}
 		source=${paire#*@}
 		[[ $port =~ ^[0-9]+$ ]] || die "port invalide dans FIDFH_INPUT_TCP : $paire"
-		echo "		tcp dport $port $source accept" >> /etc/nftables.d/60-fidfh.nft
+		echo "		tcp dport $port $source accept" >> /etc/nftables.conf
 	done
 	cat >> /etc/nftables.d/60-fidfh.nft <<'CONF'
 	}
 }
 CONF
-nft -c -f /etc/nftables.d/60-fidfh.nft || die "règles nftables invalides"
-nft -f /etc/nftables.d/60-fidfh.nft
+nft -c -f /etc/nftables.conf || die "règles nftables invalides"
+nft -f /etc/nftables.conf
 systemctl enable --now nftables >/dev/null 2>&1 || true
 nft list table inet fidfh >/dev/null 2>&1 || die "la table fidfh n'est pas chargée"
 echo "  table fidfh chargée : SSH depuis ${SSH_FROM}, ICMP et boucle locale"
