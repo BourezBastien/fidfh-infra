@@ -29,6 +29,17 @@ services:
       # userinfo). Le nom est résolu vers l'inverseur de proxy de la zone : le
       # trajet reste interne, sans dépendre du DNS public ni de Cloudflare.
       - "${KEYCLOAK_HOST:?}:${PROXY_IP:?}"
+    # Autorités reconnues par le conteneur pour ce trajet en TLS : le faisceau
+    # apporté par role.sh (autorisations publiques, et racines locales des
+    # proxys tant que le jeton Cloudflare manque). Chaque outil a sa variable.
+    environment:
+      REQUESTS_CA_BUNDLE: /etc/ssl/certs/fidfh-ca-root.crt
+      CURL_CA_BUNDLE: /etc/ssl/certs/fidfh-ca-root.crt
+      SSL_CERT_FILE: /etc/ssl/certs/fidfh-ca-root.crt
+      NODE_EXTRA_CA_CERTS: /etc/ssl/certs/fidfh-ca-root.crt
+      GIT_SSL_CAINFO: /etc/ssl/certs/fidfh-ca-root.crt
+    volumes:
+      - /opt/fidfh/common/ca-root.crt:/etc/ssl/certs/fidfh-ca-root.crt:ro
 
   frontend:
     ports:

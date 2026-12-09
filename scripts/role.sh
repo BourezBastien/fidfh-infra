@@ -113,16 +113,65 @@ tar -C "$REPO_DIR/stacks" -cf - common "$STACK" | vm_ssh "tar -xf - -C /opt/fidf
 vm_ssh "cd /opt/fidfh/common && bash install-commun.sh"
 
 # --- 4. Secrets partagés (générés par keycloak et vpn) ---------------------------
+# --- Faisceau de confiance --------------------------------------------------------
+# Sans jeton Cloudflare, les piles « proxy » et « vpn » servent un TLS émis par
+# une autorité locale de Caddy. Chacune écrit sa racine dans
+# /opt/fidfh/common/ca-root.crt de sa VM ; role.sh la relève, puis compose un
+# faisceau — autorités publiques du système de l'hôte, puis ces racines —
+# apporté à chaque VM au même chemin. Les conteneurs qui appellent un nom de
+# la zone montrent ce fichier. Avec de vrais certificats, il n'y a rien à
+# relever et le faisceau vaut les autorités publiques seules.
+relever_racine() {
+	case "$ROLE" in
+	proxy | vpn) vm_ssh "test -s /opt/fidfh/common/ca-root.crt" || return 0 ;;
+	*) return 0 ;;
+	esac
+	mkdir -p "$SECRETS_DIR"; chmod 700 "$SECRETS_DIR"
+	vm_ssh "cat /opt/fidfh/common/ca-root.crt" > "$SECRETS_DIR/ca-root-$ROLE.crt"
+}
+
+composer_faisceau() {
+	local fichiers=()
+	local f
+	[ -f /etc/ssl/certs/ca-certificates.crt ] && fichiers+=(/etc/ssl/certs/ca-certificates.crt)
+	for f in "$SECRETS_DIR"/ca-root-*.crt; do
+		[ -f "$f" ] && fichiers+=("$f")
+	done
+	[ "${#fichiers[@]}" -gt 0 ] || return 0
+	cat "${fichiers[@]}" > "$SECRETS_DIR/ca-bundle.crt"
+}
+
+# Le faisceau est apporté à chaque VM dès qu'il a été composé (après le premier
+# passage d'une pile à autorité locale). Avant cela, le fichier vaut les
+# autorités publiques du système de la VM : il existe toujours, car des
+# conteneurs le montent.
+apporter_faisceau() {
+	if [ -f "$SECRETS_DIR/ca-bundle.crt" ]; then
+		vm_ssh "mkdir -p /opt/fidfh/common && cat > /opt/fidfh/common/ca-root.crt" < "$SECRETS_DIR/ca-bundle.crt"
+	else
+		vm_ssh "mkdir -p /opt/fidfh/common; [ -f /opt/fidfh/common/ca-root.crt ] || { rm -rf /opt/fidfh/common/ca-root.crt; cp /etc/ssl/certs/ca-certificates.crt /opt/fidfh/common/ca-root.crt; }"
+	fi
+}
+
 if ls "$SECRETS_DIR"/*.env >/dev/null 2>&1; then
 	etape "Secrets partagés apportés à la VM ($(ls "$SECRETS_DIR"/*.env | wc -l) fichier(s), non affichés)"
 	cat "$SECRETS_DIR"/*.env | vm_ssh "umask 077; cat > /opt/fidfh/.secrets.env"
 else
 	vm_ssh "rm -f /opt/fidfh/.secrets.env"
 fi
+apporter_faisceau
 
 # --- 5. Pile ----------------------------------------------------------------------
 etape "Installation de la pile $STACK (install.sh, dans la VM)"
 vm_ssh "cd /opt/fidfh/$STACK && bash install.sh"
+
+# Racine de l'autorité locale de cette pile, s'il y en a une : relevée avant
+# les contrôles, le faisceau recomposé, puis rapporté à la VM. Les contrôles
+# (et les conteneurs) montrent ainsi le faisceau entier — autorités publiques
+# et toutes les racines locales — et non la seule racine de cette pile.
+relever_racine
+composer_faisceau
+apporter_faisceau
 
 etape "Contrôles de la pile (check.sh, dans la VM)"
 vm_ssh "cd /opt/fidfh/$STACK && bash check.sh"

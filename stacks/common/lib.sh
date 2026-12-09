@@ -245,6 +245,18 @@ else:
 # Requêtes HTTP de contrôle : la vérification TLS reste active. Si une pile
 # est servie avec une autorité privée, FIDFH_CACERT désigne son certificat
 # racine (aucun « -k » : un contrôle qui croit tout sur parole ne contrôle rien).
+# /opt/fidfh/common/ca-root.crt est le faisceau de confiance apporté par
+# scripts/role.sh : autorités publiques du système, plus les racines locales
+# des piles qui en émettent (proxy, vpn) quand le jeton Cloudflare manque.
+if [ -z "${FIDFH_CACERT:-}" ] && [ -f /opt/fidfh/common/ca-root.crt ]; then
+	FIDFH_CACERT=/opt/fidfh/common/ca-root.crt
+	export FIDFH_CACERT
+	# Même faisceau pour les outils qui lisent ces variables : curl (contrôles
+	# écrits sans --cacert) et les programmes en Go.
+	CURL_CA_BUNDLE=$FIDFH_CACERT
+	SSL_CERT_FILE=$FIDFH_CACERT
+	export CURL_CA_BUNDLE SSL_CERT_FILE
+fi
 requete() { curl -s -o /dev/null -m 10 ${FIDFH_CACERT:+--cacert "$FIDFH_CACERT"} "$@"; }
 
 # wait_url URL DÉLAI : attend une réponse HTTP (tout code) de l'URL.

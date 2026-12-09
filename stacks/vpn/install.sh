@@ -13,8 +13,9 @@
 #   5. premiers contrôles ; secrets des clients SSO exportés pour les autres
 #      piles dans /opt/fidfh/.secrets-export.env.
 #
-# S'arrête, avec un message, s'il manque CF_API_TOKEN : le défi DNS-01 du
-# certificat joker en a besoin. Le jeton vient de l'environnement (exporté par
+# S'arrête, avec un message, sur un jeton Cloudflare présent mais refusé : le
+# défi DNS-01 du certificat joker en dépend. Sans jeton, le certificat est émis
+# par une autorité locale. Le jeton vient de l'environnement (exporté par
 # role.sh) ou du .env ; il n'est jamais affiché.
 #
 # Aucun secret à l'écran. Reste à faire ensuite, à la main : la première
@@ -132,13 +133,33 @@ env_set UPSTREAM_MONITORING "$(fidfh_ip monitoring):${port_monitoring}"
 [ -n "$(env_get NETBIRD_STUN)" ] || env_set NETBIRD_STUN "stun:stun.netbird.io:443"
 
 # --- Jeton Cloudflare --------------------------------------------------------
-# Obligatoire : défi DNS-01 du joker *.fidfh.org. L'environnement d'abord
-# (role.sh peut l'apporter), le .env ensuite.
+# Facultatif : sans lui, le joker des noms internes est émis par l'autorité
+# locale de Caddy, reconnue des seuls clients qui ont sa racine (role.sh la
+# relève et l'apporte aux autres machines). Avec lui, défi DNS-01. L'environnement
+# d'abord (role.sh peut l'apporter), le .env ensuite.
 if [ -z "$(env_get CF_API_TOKEN)" ] && [ -n "${CF_API_TOKEN:-}" ]; then
 	env_set CF_API_TOKEN "$CF_API_TOKEN"
 fi
-[ -n "$(env_get CF_API_TOKEN)" ] ||
-	die "renseigner CF_API_TOKEN (jeton Cloudflare DNS:Edit de la zone, à créer dans le tableau de bord) puis relancer"
+mkdir -p conf
+if [ -n "$(env_get CF_API_TOKEN)" ]; then
+	env_set TLS_MODE dns-01
+	{
+		echo "# Certificat joker *.fidfh.org, demande DNS-01 auprès de Cloudflare."
+		echo "tls {"
+		echo "	dns cloudflare {env.CF_API_TOKEN}"
+		echo "}"
+	} > conf/tls.caddy
+	echo "  certificat des noms internes : DNS-01 Cloudflare (reconnu de tous)"
+else
+	env_set CF_API_TOKEN ""
+	env_set TLS_MODE interne
+	{
+		echo "# Sans jeton Cloudflare : autorité locale de Caddy. Ses certificats ne"
+		echo "# sont reconnus que des clients qui ont sa racine (ca-root.crt)."
+		echo "tls internal"
+	} > conf/tls.caddy
+	echo "  certificat des noms internes : autorité locale (jeton Cloudflare absent)"
+fi
 unset CF_API_TOKEN
 ok "paramètres écrits dans .env"
 
@@ -202,6 +223,20 @@ ok "realm $REALM, clients, groupes : réglés (docker compose logs keycloak-conf
 
 wait_healthy 300 || die "conteneurs non prêts"
 ok "tous les conteneurs prêts"
+
+# Racine de l'autorité locale, s'il y en a une : exportée au chemin que
+# role.sh relève (il la joint au faisceau de confiance des autres machines).
+if [ "$(env_get TLS_MODE)" = interne ]; then
+	n=0
+	until docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt conf/root.crt >/dev/null 2>&1; do
+		n=$((n + 1))
+		[ "$n" -lt 24 ] || die "racine de l'autorité locale de Caddy introuvable"
+		sleep 5
+	done
+	mkdir -p /opt/fidfh/common
+	cp conf/root.crt /opt/fidfh/common/ca-root.crt
+	echo "  racine de l'autorité locale exportée (/opt/fidfh/common/ca-root.crt)"
+fi
 
 etape "Contrôles"
 # Attendre que chaque service réponde derrière le Caddy, puis comparer le code.

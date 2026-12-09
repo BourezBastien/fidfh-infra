@@ -164,6 +164,15 @@ services:
     # Frappe (README, « extra_hosts »), sans dépendre d'un retour NAT.
     extra_hosts:
       - "${NETBIRD_DOMAIN}:${DMZ_PROXY_IP:?DMZ_PROXY_IP absent du .env}"
+    # Ces adresses https sont servies par le proxy de la DMZ : avec un
+    # certificat d'autorité locale, il faut lui faire confiance. Le faisceau
+    # (autorisations publiques et racines locales) est apporté par role.sh.
+    environment:
+      SSL_CERT_FILE: /etc/ssl/certs/fidfh-ca-root.crt
+    volumes:
+      - netbird-management:/var/lib/netbird
+      - ./management.json:/etc/netbird/management.json:ro
+      - /opt/fidfh/common/ca-root.crt:/etc/ssl/certs/fidfh-ca-root.crt:ro
     depends_on:
       keycloak:
         condition: service_healthy
@@ -254,8 +263,9 @@ services:
     image: ${CADDY_IMAGE:?CADDY_IMAGE absent du .env}
     restart: unless-stopped
     environment:
-      # Secret lu par le module Cloudflare pour le défi DNS-01. Jamais affiché.
-      CF_API_TOKEN: ${CF_API_TOKEN:?}
+      # Secret lu par le module Cloudflare pour le défi DNS-01, quand il y en a
+      # un (vide : autorité locale de Caddy, voir install.sh). Jamais affiché.
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
       NETBIRD_DOMAIN: ${NETBIRD_DOMAIN:?}
       FIDFH_DOMAIN: fidfh.org
       # Seul proxy cru : celui de la DMZ, qui envoie l'adresse du visiteur.
@@ -287,6 +297,8 @@ services:
         protocol: tcp
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Fragment du certificat joker, écrit par install.sh.
+      - ./conf:/etc/caddy/conf:ro
       - caddy_data:/data
       - caddy_config:/config
     networks:

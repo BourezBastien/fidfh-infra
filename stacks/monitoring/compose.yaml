@@ -133,10 +133,16 @@ services:
       # Grafana joint Keycloak Interne par son nom public, résolu ici vers
       # l'adresse interne du VPN : le trafic ne sort pas du réseau interne.
       - "${KEYCLOAK_HOSTNAME:?KEYCLOAK_HOSTNAME_manquant_dans_.env}:${VPN_IP:?VPN_IP_manquant_dans_.env}"
+    # Autorités reconnues pour ce trajet en TLS (Go lit SSL_CERT_FILE) : le
+    # faisceau apporté par role.sh — autorités publiques, et racines locales
+    # des proxys tant que le jeton Cloudflare manque.
+    environment:
+      SSL_CERT_FILE: /etc/ssl/certs/fidfh-ca-root.crt
     volumes:
       - grafana-data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - /opt/fidfh/common/ca-root.crt:/etc/ssl/certs/fidfh-ca-root.crt:ro
     ports:
       - "${FIDFH_IP:?FIDFH_IP_manquant_dans_.env}:3000:3000"
     healthcheck:

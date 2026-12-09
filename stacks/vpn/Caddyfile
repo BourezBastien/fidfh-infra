@@ -11,11 +11,16 @@
 #
 # 2. Les noms internes (intranet, suite, monitoring ; préfixés en test), en TLS
 #    sur le port 443, publié sur l'adresse interne de la VM seule. Un seul
-#    certificat, joker *.fidfh.org, obtenu par le défi DNS-01 de Cloudflare
-#    (module de l'image, jeton CF_API_TOKEN dans l'environnement du conteneur).
-#    Ces noms n'ont pas d'enregistrement DNS public, c'est voulu : seuls les
-#    pairs NetBird les résolvent (résolveur de la pile, puis groupe de serveurs
-#    de noms NetBird créé par setup-key.sh).
+#    certificat, joker *.fidfh.org : défi DNS-01 de Cloudflare (module de
+#    l'image, jeton CF_API_TOKEN dans l'environnement du conteneur) si le jeton
+#    de la zone est présent, autorité locale de Caddy sinon (même règle que sur
+#    le proxy de la DMZ : conf/tls.caddy, écrit par install.sh). Ces noms n'ont
+#    pas d'enregistrement DNS public, c'est voulu : seuls les pairs NetBird les
+#    résolvent (résolveur de la pile, puis groupe de serveurs de noms NetBird
+#    créé par setup-key.sh).
+#    Keycloak Interne y est joint aussi sous son nom public : les applications
+#    internes l'appellent par « https://test-vpn.fidfh.org/auth », résolu vers
+#    l'adresse interne de cette VM.
 #
 # Adresses du visiteur. Caddy les calcule une seule fois : il ne croit
 # X-Forwarded-For que venant d'un proxy déclaré (le proxy de la DMZ, seul), et
@@ -125,10 +130,33 @@ http://{$NETBIRD_DOMAIN}:8080 {
 # service en amont à se reconnaître.
 
 *.{$FIDFH_DOMAIN} {
-	# Joker par le défi DNS-01 Cloudflare. Le jeton est dans l'environnement du
-	# conteneur (CF_API_TOKEN), jamais dans ce fichier.
-	tls {
-		dns cloudflare {env.CF_API_TOKEN}
+	# Joker : défi DNS-01 Cloudflare, ou autorité locale de Caddy sans jeton
+	# (install.sh écrit le fragment ; le jeton, s'il y en a un, est dans
+	# l'environnement du conteneur, jamais dans ce fichier).
+	import /etc/caddy/conf/tls.caddy
+
+	# Keycloak Interne, depuis l'interne : même nom public, même chemin que sur
+	# l'écouteur du proxy. Console et realm master réservés aux mêmes adresses.
+	@keycloak host {$NETBIRD_DOMAIN}
+	handle @keycloak {
+		@admin path /auth/admin /auth/admin/* /auth/realms/master/*
+		handle @admin {
+			@denied not client_ip {$KEYCLOAK_ADMIN_CIDRS}
+			respond @denied 403
+			reverse_proxy keycloak:8080 {
+				header_up X-Forwarded-For {client_ip}
+				header_up X-Forwarded-Proto https
+			}
+		}
+		@racine path /auth
+		redir @racine https://{$NETBIRD_DOMAIN}/auth/ 308
+		reverse_proxy /auth/* keycloak:8080 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
+		handle {
+			respond 404
+		}
 	}
 
 	# Intranet (Drupal, VM drupal-int).
