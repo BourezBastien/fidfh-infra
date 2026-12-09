@@ -64,14 +64,19 @@ valide_paires "$INPUT_TCP"
 valide_paires "$INPUT_UDP"
 [ "$DOCKER_SOURCES" = "*" ] || valide_paires "$DOCKER_SOURCES"
 
-apt-get update -qq
-apt-get install -y -qq nftables fail2ban unattended-upgrades auditd lynis \
+# Les autres verrous d'apt (fin d'installation, mises à jour automatiques du
+# premier démarrage) sont attendus jusqu'à 10 min plutôt que d'être une erreur.
+apt_attendre() { apt-get -o DPkg::Lock::Timeout=600 "$@"; }
+apt_attendre update -qq
+apt_attendre install -y -qq nftables fail2ban unattended-upgrades auditd lynis \
 	prometheus-node-exporter >/dev/null
 
 etape "sysctl (/etc/sysctl.d/60-fidfh.conf)"
 cat > /etc/sysctl.d/60-fidfh.conf <<'CONF'
-net.ipv4.conf.all.rp_filter = 1
-net.ipv4.conf.default.rp_filter = 1
+# Filtre inverse en mode souple (2), pas strict : les ponts de Docker et la
+# seconde carte du VPN rendent le mode strict source de pertes de paquets.
+net.ipv4.conf.all.rp_filter = 2
+net.ipv4.conf.default.rp_filter = 2
 net.ipv4.conf.all.accept_redirects = 0
 net.ipv4.conf.default.accept_redirects = 0
 net.ipv4.conf.all.send_redirects = 0
@@ -112,7 +117,7 @@ table inet fidfh {
 		ct state invalid drop
 		iifname "lo" accept
 		icmp type echo-request accept
-		icmpv6 type { nd-neighbor-solicit, nd-router-advert, nd-neighbor-advert, nd-neighbor-solicit } accept
+		icmpv6 type { nd-neighbor-solicit, nd-router-advert, nd-neighbor-advert } accept
 CONF
 	for source in $SSH_FROM; do
 		echo "		ip saddr $source tcp dport 22 accept"
@@ -154,8 +159,10 @@ nft -c -f /etc/nftables.conf || die "règles nftables invalides"
 # Filet de secours : si les règles venaient à couper l'accès, la table disparaît
 # d'elle-même trois minutes plus tard. Le minuteur n'est arrêté qu'à la fin,
 # contrôles passés. En cas d'échec du script, il reste armé.
-systemctl stop fidfh-nft-secours.timer >/dev/null 2>&1 || true
-systemd-run --quiet --unit=fidfh-nft-secours --on-active=180 nft delete table inet fidfh
+systemctl stop fidfh-nft-secours.timer fidfh-nft-secours.service >/dev/null 2>&1 || true
+systemctl reset-failed fidfh-nft-secours.service fidfh-nft-secours.timer >/dev/null 2>&1 || true
+systemd-run --quiet --unit=fidfh-nft-secours --on-active=180 nft delete table inet fidfh ||
+	die "filet de secours impossible à armer : rien n'est appliqué"
 nft -f /etc/nftables.conf
 systemctl enable nftables >/dev/null 2>&1 || true
 nft list table inet fidfh >/dev/null || die "la table fidfh n'est pas chargée"
@@ -197,8 +204,12 @@ backend = systemd
 CONF
 systemctl enable fail2ban >/dev/null 2>&1 || true
 systemctl restart fail2ban
-sleep 2
-fail2ban-client status sshd >/dev/null || die "jail sshd inactive"
+n=0
+until fail2ban-client status sshd >/dev/null 2>&1; do
+	n=$((n + 1))
+	[ "$n" -lt 10 ] || die "jail sshd inactive après 30 s : $(fail2ban-client status 2>&1 | tail -n 2)"
+	sleep 3
+done
 echo "  jail sshd active"
 
 etape "CrowdSec : agent + bouncer nftables (dépôt signé)"
@@ -215,9 +226,9 @@ if [ ! -f /etc/apt/sources.list.d/crowdsec.list ]; then
 	# 2026-12-09) ; les paquets sont des binaires autonomes.
 	echo "deb [signed-by=/usr/share/keyrings/crowdsec-archive-keyring.gpg] https://packagecloud.io/crowdsec/crowdsec/debian bookworm main" \
 		> /etc/apt/sources.list.d/crowdsec.list
-	apt-get update -qq
+	apt_attendre update -qq
 fi
-apt-get install -y -qq crowdsec crowdsec-firewall-bouncer-nftables >/dev/null
+apt_attendre install -y -qq crowdsec crowdsec-firewall-bouncer-nftables >/dev/null
 cscli hub update >/dev/null 2>&1 || true
 cscli collections install crowdsecurity/ssh >/dev/null 2>&1 || true
 BOUNCER_CONFIG=/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
@@ -265,7 +276,9 @@ cat > /etc/audit/rules.d/60-fidfh.rules <<'CONF'
 CONF
 augenrules --load >/dev/null 2>&1 || true
 systemctl enable auditd >/dev/null 2>&1 || true
-systemctl restart auditd
+# auditd refuse un « systemctl restart » (RefuseManualStop) : les règles sont
+# chargées dans le démon qui tourne, c'est le résultat qui compte.
+auditctl -l 2>/dev/null | /usr/bin/grep -q 'identite' || die "règles d'audit non chargées"
 echo "  actif"
 
 etape "Contrôles"

@@ -88,6 +88,10 @@ else
 	done
 fi
 echo "  VM joignable : SSH par clé, sudo sans mot de passe"
+# Au premier démarrage, cloud-init puis les mises à jour automatiques peuvent
+# encore tenir les verrous d'apt : on les attend plutôt que d'échouer dessus.
+vm_ssh "timeout 420 cloud-init status --wait >/dev/null 2>&1 || true; \
+	timeout 600 apt-get -qq -o DPkg::Lock::Timeout=540 update >/dev/null 2>&1 || true"
 
 # --- 2. Durcissement ------------------------------------------------------------
 # Pare-feu de la VM : SSH depuis l'hôte et la supervision ; node_exporter (9100)
