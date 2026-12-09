@@ -147,12 +147,17 @@ fi
 # entrée est retirée pour que « accept-new » accepte la nouvelle.
 ssh-keygen -R "$IP" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || true
 
+# Texte de la console, sans séquences de terminaux (un mot peut être coupé par
+# une de ces séquences dans le journal brut).
+console_sans_echappement() {
+	sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b(0[^\x1b]*\x1b(B//g' "$CONSOLE_LOG" 2>/dev/null | tr -d '\r'
+}
+
 # Dernières lignes lisibles de la console : sans séquences de terminaux, et
 # sans les valeurs que l'installateur recopie (il affiche la commande en échec).
 console_tail() {
-	sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b(0[^\x1b]*\x1b(B//g' "$CONSOLE_LOG" 2>/dev/null |
-		tr -d '\r' | sed "s/printf '%s' '[^']*'/printf (valeur masquee)/g" |
-		/usr/bin/grep -a -E "$1" | tail -n "${2:-20}"
+	console_sans_echappement | sed "s/printf '%s' '[^']*'/printf (valeur masquee)/g" |
+		/usr/bin/grep -a -v 'echo "' | /usr/bin/grep -a -E "$1" | tail -n "${2:-20}"
 }
 
 # --- 1. Noyau et initrd d'installation (téléchargés une fois) ----------------
@@ -297,17 +302,21 @@ while true; do
 	etat_vm=$(qm status "$VMID" 2>/dev/null || true)
 	/usr/bin/grep -q 'status: stopped' <<< "$etat_vm" && break
 	n=$((n + 1))
-	# Échec déclaré par le préseed (late_command) : on arrête tout de suite,
-	# sans attendre la fin du délai. Seules les lignes de diagnostic sont
-	# montrées : la console recopie aussi les valeurs du préseed.
-	if /usr/bin/grep -aq 'ECHEC :' "$CONSOLE_LOG" 2>/dev/null; then
+	# Échec déclaré par le préseed (late_command) : l'installateur affiche
+	# « Failed to run preseeded command » et attend. On arrête tout de suite.
+	# Seules les lignes de diagnostic sont montrées (la console recopie aussi
+	# le texte de la commande).
+	# Le texte est capturé avant d'être cherché : un « grep -q » qui sort
+	# tuerait le sed d'un tuyau (SIGPIPE), et le test tournerait à faux.
+	texte_console=$(console_sans_echappement || true)
+	if /usr/bin/grep -aq 'Failed to run preseeded command' <<< "$texte_console"; then
 		qm stop "$VMID" >/dev/null 2>&1 || true
 		echo "--- diagnostic de l'installateur ---"
 		console_tail 'FIDFH-DEBUG|ECHEC' 20
 		die "l'installation a échoué (voir ECHEC ci-dessus) ; console complète : $CONSOLE_LOG (racine uniquement)"
 	fi
 	# Préseed non récupéré : l'installateur repart en mode manuel et attend.
-	if /usr/bin/grep -aq 'could not be retrieved' "$CONSOLE_LOG" 2>/dev/null; then
+	if /usr/bin/grep -aq 'could not be retrieved' <<< "$texte_console"; then
 		qm stop "$VMID" >/dev/null 2>&1 || true
 		echo "--- http-$VMID.log ---"
 		cat "$FACTORY_DIR/http-$VMID.log" 2>/dev/null
