@@ -1,0 +1,21 @@
+# Fournisseur de tableaux de bord de Grafana, provisionné — pile « monitoring ».
+#
+# Grafana lit ce fichier au démarrage (répertoire /etc/grafana/provisioning/
+# de l'image), puis rescanne le dossier toutes les 30 s : un tableau de bord
+# ajouté ou modifié dans grafana/dashboards/ apparaît sans redémarrage.
+# Ils sont placés dans un dossier « FIDFH » de l'organisation principale et,
+# comme tout ce qui est provisionné, ne se modifient pas depuis l'interface :
+# le dépôt est la source.
+
+apiVersion: 1
+
+providers:
+  - name: fidfh
+    orgId: 1
+    folder: FIDFH
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

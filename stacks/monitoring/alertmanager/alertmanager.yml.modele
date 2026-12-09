@@ -1,0 +1,55 @@
+# Configuration d'Alertmanager — pile « monitoring ».
+#
+# alertmanager.yml.modele est le modèle : install.sh le rend (render.py) en
+# alertmanager/alertmanager.yml, d'après le .env, et ne recopie jamais un
+# secret. Le fichier rendu porte le même en-tête : c'est le modèle, ou le .env,
+# qu'il faut modifier, puis relancer install.sh. Deux marques :
+#   @@CLE@@          remplacé par la valeur, entre guillemets ;
+#   @@SI CLE@@ … @@FIN@@   bloc gardé seulement si CLE est vrai (non vide).
+#
+# CLE vaut SMTP si les six paramètres SMTP sont remplis, DISCORD si l'adresse
+# du webhook l'est. Quand aucun ne l'est, le récepteur « supervision » n'a
+# aucune intégration : Alertmanager démarre, groupe les alertes, et n'envoie
+# rien (install.sh le signale).
+#
+# Les deux secrets (mot de passe SMTP, adresse du webhook) sont des fichiers à
+# part dans secrets/alertmanager/, que ce fichier désigne par *_file : ils
+# n'apparaissent ni ici, ni dans le rendu.
+
+route:
+  receiver: supervision
+  # Un message par alerte et par VM, 30 s après la première, puis toutes les
+  # 5 min si quelque chose change ; rappel toutes les 4 h sinon.
+  group_by: [alertname, vm]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+# Une VM injoignable, ou dont cAdvisor ne répond plus, masque les alertes de
+# ses conteneurs : elles disent la même chose, moins bien.
+inhibit_rules:
+  - source_matchers:
+      - alertname =~ "VmInjoignable|CadvisorSansReponse"
+    target_matchers:
+      - alertname =~ "ConteneurArrete|ConteneurSansReponse"
+    equal: [vm]
+
+receivers:
+  - name: supervision
+@@SI SMTP@@
+    email_configs:
+      - to: @@SMTP_TO@@
+        from: @@SMTP_FROM@@
+        smarthost: @@SMTP_SMARTHOST@@
+        auth_username: @@SMTP_USERNAME@@
+        auth_password_file: /etc/alertmanager/secrets/smtp_password
+        # Chiffrement obligatoire : TLS implicite sur le port 465 (réglage
+        # o2switch), STARTTLS ailleurs — détection d'après le port.
+        require_tls: true
+        send_resolved: true
+@@FIN@@
+@@SI DISCORD@@
+    discord_configs:
+      - webhook_url_file: /etc/alertmanager/secrets/discord_webhook
+        send_resolved: true
+@@FIN@@

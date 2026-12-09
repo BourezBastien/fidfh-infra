@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+#
+# Pile « monitoring » — contrôles, DANS la VM, en root. Ne modifie rien : un
+# « OK » ou un « ECHEC » par contrôle, puis sort en erreur si un contrôle a
+# échoué (fidfh_resume).
+#
+#   bash /opt/fidfh/monitoring/check.sh     scripts/role.sh le lance après install.sh
+#
+# Contrôles :
+#   1. les trois conteneurs sont en marche et « healthy » ;
+#   2. Prometheus, Alertmanager et Grafana répondent, sur l'adresse publiée de la VM ;
+#   3. les 6 règles d'alerte sont chargées, aucune en erreur ;
+#   4. les VM sont des cibles « up » de Prometheus. Au premier passage seules
+#      existent celles déjà installées : une VM absente ou éteinte est signalée
+#      sans faire échouer le contrôle ; une VM joignable mais mal supervisée,
+#      oui. La VM monitoring elle-même doit l'être, dès le premier passage ;
+#   5. une requête anonyme à la page de connexion de Grafana part vers Keycloak Interne.
+#
+# Les valeurs sont recalculées d'après la table des machines (lib.sh) : le
+# cadre lance ce script dans une session neuve, sans ce qu'a vu install.sh.
+# Il le lance depuis le dossier de la pile ; le script s'y place lui-même.
+
+# Dossier de la pile, même si l'on ne s'y trouve pas.
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" || exit 1
+. /opt/fidfh/common/lib.sh
+# Le compteur d'échecs de lib.sh (ko, fidfh_resume) n'y est pas initialisé :
+# sous « set -u », le premier « ko » arrêterait ce script avant la fin des
+# contrôles. À corriger dans lib.sh ; d'ici là, on l'initialise ici.
+FIDFH_ECHECS=${FIDFH_ECHECS:-0}
+
+IP=$(fidfh_ip monitoring)
+# Les 9 rôles de la table des machines (fidfh_params, lib.sh).
+FIDFH_ROLES="proxy keycloak frappe drupal sfu vpn frappe-int drupal-int monitoring"
+
+# controle_code CODE NOM URL : OK si l'URL répond avec ce code.
+controle_code() {
+	local code
+	code=$(code_http "$3")
+	if [ "$code" = "$1" ]; then
+		ok "$2 ($3 → $code)"
+	else
+		ko "$2 ($3 → $code, attendu : $1)"
+	fi
+}
+
+# --- 1. Conteneurs ----------------------------------------------------------------
+etape "monitoring — conteneurs"
+etats=$(compose_ps | python3 -c '
+import json, sys
+bruts = sys.stdin.read().strip()
+try:
+    donnees = json.loads(bruts)
+except json.JSONDecodeError:
+    donnees = [json.loads(ligne) for ligne in bruts.splitlines() if ligne.strip()]
+if isinstance(donnees, dict):
+    donnees = [donnees]
+for conteneur in donnees:
+    print(conteneur.get("Service", "?"), conteneur.get("State", "?"), conteneur.get("Health", "sans"))
+' 2>/dev/null) || etats=""
+for service in prometheus alertmanager grafana; do
+	etat=$(printf '%s\n' "$etats" | awk -v s="$service" '$1 == s { print $2, $3; exit }')
+	if [ "$etat" = "running healthy" ]; then
+		ok "$service : en marche, en bonne santé"
+	else
+		ko "$service : « ${etat:-absent} » (attendu : running healthy)"
+	fi
+done
+
+# --- 2. Services ------------------------------------------------------------------
+etape "monitoring — services (adresse publiée de la VM)"
+controle_code 200 "Prometheus est prêt" "http://$IP:9090/-/ready"
+controle_code 200 "Alertmanager est prêt" "http://$IP:9093/-/ready"
+controle_code 200 "Grafana répond" "http://$IP:3000/api/health"
+
+# --- 3. Règles d'alerte -----------------------------------------------------------
+etape "monitoring — règles d'alerte"
+# Une règle mal écrite ne met pas Prometheus en panne : il continue sans elle.
+# L'API dit ce qui est réellement chargé : « nombre de règles, nombre de groupes en erreur ».
+regles=$(curl -s -m 15 "http://$IP:9090/api/v1/rules" | python3 -c '
+import json, sys
+try:
+    groupes = json.load(sys.stdin)["data"]["groups"]
+except (ValueError, KeyError, TypeError):
+    print("illisible")
+    sys.exit()
+print(len(groupes), sum(len(g["rules"]) for g in groupes), sum(g.get("health") != "ok" for g in groupes))
+' 2>/dev/null) || regles="illisible"
+if [ "$regles" = "1 6 0" ]; then
+	ok "les 6 règles d'alerte sont chargées, aucune en erreur"
+else
+	ko "règles d'alerte chargées : $regles (attendu : 1 groupe, 6 règles, 0 en erreur)"
+fi
+
+# --- 4. Cibles --------------------------------------------------------------------
+etape "monitoring — cibles de Prometheus"
+# État des cibles, une ligne par cible : « vm exporteur santé erreur ».
+cibles_prometheus() {
+	curl -s -m 15 "http://$IP:9090/api/v1/targets?state=active" | python3 -c '
+import json, sys
+try:
+    cibles = json.load(sys.stdin)["data"]["activeTargets"]
+except (ValueError, KeyError, TypeError):
+    sys.exit()
+for cible in cibles:
+    etiquettes = cible.get("labels", {})
+    print(etiquettes.get("vm", "-"), etiquettes.get("job", "-"), cible.get("health", "?"), cible.get("lastError") or "-")
+' 2>/dev/null
+}
+# Le premier prélèvement suit le démarrage de près : on laisse jusqu'à 90 s.
+n=0
+until printf '%s\n' "$(cibles_prometheus)" | awk '$1 == "monitoring" && $3 == "up" { trouve = 1 } END { exit !trouve }'; do
+	n=$((n + 1))
+	[ "$n" -lt 10 ] || break
+	sleep 10
+done
+cibles=$(cibles_prometheus)
+for role in $FIDFH_ROLES; do
+	node=$(printf '%s\n' "$cibles" | awk -v r="$role" '$1 == r && $2 == "node_exporter" { print $3; exit }')
+	cadvisor=$(printf '%s\n' "$cibles" | awk -v r="$role" '$1 == r && $2 == "cadvisor" { print $3; exit }')
+	if [ "$node" = up ] && [ "$cadvisor" = up ]; then
+		ok "$role : supervisée (node_exporter et cAdvisor répondent)"
+		continue
+	fi
+	# Joignable autrement (SSH, ouvert à la supervision) : la VM existe, mais
+	# ses exporteurs ne répondent pas. Sinon : VM pas encore installée, ou éteinte.
+	adresse=$(fidfh_ip "$role")
+	if timeout 3 bash -c ": </dev/tcp/$adresse/22" 2>/dev/null; then
+		ko "$role : VM joignable mais mal supervisée — node_exporter « ${node:-absent} », cAdvisor « ${cadvisor:-absent} »"
+	else
+		echo "  À VENIR  $role ($adresse) : VM absente ou éteinte, pas encore supervisée"
+	fi
+done
+
+# --- 5. Connexion à Grafana -------------------------------------------------------
+etape "monitoring — connexion à Grafana (SSO Keycloak Interne)"
+AUTH_KEYCLOAK="https://$(fidfh_fqdn vpn)/auth/realms/fidfh-interne/protocol/openid-connect/auth"
+CONNEXION="http://$IP:3000/login"
+
+# La page de connexion mène à la connexion OAuth : par redirection, ou par la
+# page elle-même quand la connexion automatique est faite côté navigateur.
+code=$(code_http "$CONNEXION")
+if [ "$code" = 200 ]; then
+	if curl -s -m 15 "$CONNEXION" | /usr/bin/grep -q 'generic_oauth'; then
+		ok "la page de connexion mène à la connexion unique ($code, connexion automatique dans la page)"
+	else
+		ko "la page de connexion ne mène pas à la connexion unique ($code, sans renvoi vers generic_oauth)"
+	fi
+else
+	destination=$(entete_http "$CONNEXION" Location)
+	case "$destination" in
+	*generic_oauth* | "$AUTH_KEYCLOAK"*)
+		ok "la page de connexion redirige vers la connexion unique ($code)"
+		;;
+	*)
+		ko "la page de connexion redirige ailleurs ($code vers « ${destination:-aucune destination} »)"
+		;;
+	esac
+fi
+
+# La connexion OAuth de Grafana renvoie vers l'adresse d'autorisation de Keycloak Interne.
+destination=$(entete_http "http://$IP:3000/login/generic_oauth" Location)
+if [ "${destination#"$AUTH_KEYCLOAK"}" != "$destination" ]; then
+	ok "une requête anonyme part vers Keycloak Interne ($AUTH_KEYCLOAK)"
+else
+	ko "la connexion OAuth ne part pas vers Keycloak Interne (destination : « ${destination:-aucune} »)"
+fi
+
+fidfh_resume

@@ -1,0 +1,152 @@
+# Supervision FIDFH : Prometheus, Alertmanager et Grafana.
+# VM « monitoring » (10.10.0.204 en test, 10.10.0.40 en production).
+#
+#   Prometheus    récupère les métriques des 9 VM du projet (node_exporter sur
+#                 le port 9100 et cAdvisor sur le port 8081, posés par le cadre
+#                 commun) et évalue les règles d'alerte ;
+#   Alertmanager  envoie les alertes par e-mail (SMTP o2switch) et sur Discord ;
+#   Grafana       affiche les tableaux de bord ; on s'y connecte par le SSO
+#                 Keycloak Interne (realm fidfh-interne, client « grafana »).
+#
+# Tout est provisionné par fichiers, rien ne se règle à la main :
+#   prometheus/prometheus.yml         cibles et règles
+#   prometheus/alertes.yml            les 6 règles d'alerte
+#   prometheus/cibles/<vm>.yml        un fichier de cibles par VM (install.sh)
+#   alertmanager/alertmanager.yml     rendu par install.sh depuis
+#                                     alertmanager.yml.modele : aucun secret dedans
+#   secrets/alertmanager/             mot de passe SMTP et webhook Discord,
+#                                     écrits par install.sh, lus par Alertmanager seul
+#   grafana/grafana.env               les deux secrets de Grafana, rendu par
+#                                     install.sh (0600, lu par Compose sur l'hôte)
+#   grafana/provisioning/             source de données et fournisseur de tableaux de bord
+#   grafana/dashboards/               les deux tableaux de bord
+#
+#   docker compose up -d
+#   docker compose ps
+#   docker compose logs --tail 50 prometheus grafana alertmanager
+#
+# Les ports sont publiés sur la seule adresse de la VM ; le cadre commun les
+# réserve à l'inverseur du VPN (fidfh_docker_sources, lib.sh).
+# Paramètres : .env (modèle : .env.example).
+
+name: fidfh-monitoring
+
+services:
+  prometheus:
+    # Ligne 3.13, « Long Term Support » chez Prometheus : correctifs seulement.
+    # v3.13.7 (sortie du 2026-12-09, releases GitHub). Image de base busybox,
+    # exécutée sous « nobody » : les fichiers montés doivent rester lisibles
+    # par tous (0644), sans quoi ils sont invisibles pour Prometheus.
+    image: prom/prometheus:v3.13.7
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Trente jours de métriques, et 6 Gio au plus : la VM de test n'a que
+      # 16 Gio de disque, et elle s'alerte elle-même à 85 %.
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=6GB
+    volumes:
+      # Dossier monté entier (et non fichier par fichier) : install.sh réécrit
+      # alertes.yml et les cibles par renommage, ce qu'un montage de dossier
+      # suit et qu'un montage de fichier unique ne voit pas.
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "${FIDFH_IP:?FIDFH_IP_manquant_dans_.env}:9090:9090"
+    healthcheck:
+      # Point de contrôle « prêt » de Prometheus ; busybox fournit wget.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      start_period: 30s
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  alertmanager:
+    # v0.35.1 (sortie du 2026-11-24, releases GitHub). Même image busybox,
+    # même utilisateur « nobody » (uid 65534) : les fichiers de secrets lui
+    # appartiennent (voir render.py).
+    image: prom/alertmanager:v0.35.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      # Dossier, pour la même raison que Prometheus : le rendu remplace le
+      # fichier. Les deux secrets sont des fichiers à part, montés dessous.
+      - ./alertmanager:/etc/alertmanager:ro
+      - ./secrets/alertmanager:/etc/alertmanager/secrets:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "${FIDFH_IP:?FIDFH_IP_manquant_dans_.env}:9093:9093"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      start_period: 20s
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  grafana:
+    # 13.3.3 (sortie du 2026-12-08, releases GitHub) : dernier correctif de la
+    # ligne 13.3. L'image officielle tourne sous l'uid 472 et contient curl.
+    image: grafana/grafana:13.3.3
+    restart: unless-stopped
+    # Secrets de Grafana (mot de passe de l'administrateur initial, secret du
+    # client OAuth) : rendus par install.sh. Compose lit ce fichier sur l'hôte
+    # pour remplir l'environnement du conteneur ; le conteneur ne le lit pas.
+    env_file:
+      - ./grafana/grafana.env
+    environment:
+      # Adresse publique de Grafana. L'adresse de rappel OAuth vaut
+      # <root_url>/login/generic_oauth : c'est elle que le client « grafana »
+      # de Keycloak Interne doit autoriser.
+      GF_SERVER_DOMAIN: ${GRAFANA_HOSTNAME:?GRAFANA_HOSTNAME_manquant_dans_.env}
+      GF_SERVER_ROOT_URL: ${GRAFANA_URL:?GRAFANA_URL_manquant_dans_.env}
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER_manquant_dans_.env}
+      # Un compte du realm qui n'est pas dans le groupe « supervision » entre
+      # comme lecteur.
+      GF_USERS_AUTO_ASSIGN_ORG_ROLE: Viewer
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # Connexion unique par Keycloak Interne, servi par le VPN sous /auth.
+      # Les membres du groupe « supervision » reçoivent le rôle GrafanaAdmin
+      # (d'où allow_assign_grafana_admin) ; le claim « groups » est cherché
+      # dans le jeton d'identité, puis dans userinfo.
+      GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+      GF_AUTH_GENERIC_OAUTH_NAME: Keycloak Interne
+      GF_AUTH_GENERIC_OAUTH_ALLOW_SIGN_UP: "true"
+      # Connexion automatique : /login part directement vers Keycloak. Pour
+      # retrouver le formulaire en cas d'erreur de configuration :
+      # https://<nom de Grafana>/login?disableAutoLogin=true
+      GF_AUTH_GENERIC_OAUTH_AUTO_LOGIN: "true"
+      GF_AUTH_GENERIC_OAUTH_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:?KEYCLOAK_CLIENT_ID_manquant_dans_.env}
+      GF_AUTH_GENERIC_OAUTH_AUTH_URL: "${KEYCLOAK_URL:?KEYCLOAK_URL_manquant_dans_.env}/auth/realms/${KEYCLOAK_REALM:?KEYCLOAK_REALM_manquant_dans_.env}/protocol/openid-connect/auth"
+      GF_AUTH_GENERIC_OAUTH_TOKEN_URL: "${KEYCLOAK_URL:?KEYCLOAK_URL_manquant_dans_.env}/auth/realms/${KEYCLOAK_REALM:?KEYCLOAK_REALM_manquant_dans_.env}/protocol/openid-connect/token"
+      GF_AUTH_GENERIC_OAUTH_API_URL: "${KEYCLOAK_URL:?KEYCLOAK_URL_manquant_dans_.env}/auth/realms/${KEYCLOAK_REALM:?KEYCLOAK_REALM_manquant_dans_.env}/protocol/openid-connect/userinfo"
+      GF_AUTH_GENERIC_OAUTH_SCOPES: "openid profile email"
+      GF_AUTH_GENERIC_OAUTH_USE_PKCE: "true"
+      GF_AUTH_GENERIC_OAUTH_LOGIN_ATTRIBUTE_PATH: preferred_username
+      GF_AUTH_GENERIC_OAUTH_EMAIL_ATTRIBUTE_PATH: email
+      GF_AUTH_GENERIC_OAUTH_NAME_ATTRIBUTE_PATH: name
+      GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: "contains(groups[*], 'supervision') && 'GrafanaAdmin'"
+      GF_AUTH_GENERIC_OAUTH_ALLOW_ASSIGN_GRAFANA_ADMIN: "true"
+    extra_hosts:
+      # Grafana joint Keycloak Interne par son nom public, résolu ici vers
+      # l'adresse interne du VPN : le trafic ne sort pas du réseau interne.
+      - "${KEYCLOAK_HOSTNAME:?KEYCLOAK_HOSTNAME_manquant_dans_.env}:${VPN_IP:?VPN_IP_manquant_dans_.env}"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "${FIDFH_IP:?FIDFH_IP_manquant_dans_.env}:3000:3000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      start_period: 60s
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:

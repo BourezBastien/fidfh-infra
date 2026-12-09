@@ -1,0 +1,51 @@
+# Configuration de Prometheus — pile « monitoring ».
+#
+# Deux sources de métriques :
+#   - Prometheus lui-même (son état, l'évaluation de ses règles) ;
+#   - les 9 VM du projet, par découverte par fichiers : un fichier par VM dans
+#     cibles/, écrit par install.sh d'après la table des machines
+#     (stacks/common/lib.sh). Chacun déclare deux cibles — node_exporter
+#     (port 9100) et cAdvisor (port 8081) — et deux étiquettes : « vm » (le
+#     rôle de la machine) et « job » (l'exporteur), qui remplace ici le nom du
+#     travail de collecte.
+#
+# Prometheus surveille cibles/ et alertes.yml : une cible ajoutée ou retirée,
+# une règle modifiée, sont prises en compte sans rechargement. Ce fichier-ci
+# est relu sur SIGHUP, qu'install.sh envoie après chaque « compose up ».
+#
+# Consultation : http://<adresse de la VM>:9090 (réservé à l'inverseur du VPN).
+# Point de contrôle : /-/ready.
+
+global:
+  # 30 s : assez fin pour voir un redémarrage, assez espacé pour tenir un mois
+  # dans le plafond de 6 Gio fixé dans compose.yaml.
+  scrape_interval: 30s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+
+# Les règles d'alerte, dans un fichier à part.
+rule_files:
+  - /etc/prometheus/alertes.yml
+
+# Les alertes partent vers l'Alertmanager de la pile, sur le réseau interne de
+# Compose (nom du service, port 9093).
+alerting:
+  alertmanagers:
+    - scheme: http
+      static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+
+  - job_name: machines
+    metrics_path: /metrics
+    scheme: http
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/cibles/*.yml
+        # Relecture de secours : les changements de fichiers sont détectés dès
+        # qu'ils arrivent, cette valeur ne sert que si la surveillance échoue.
+        refresh_interval: 30s

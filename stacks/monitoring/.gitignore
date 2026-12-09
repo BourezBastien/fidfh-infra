@@ -1,0 +1,8 @@
+# Fichiers écrits dans la VM par install.sh, au moment de l'installation.
+# Les deux premiers contiennent des secrets : ils ne quittent jamais la VM.
+secrets/
+grafana/grafana.env
+
+# Fichiers rendus ou calculés par install.sh, à rejouer plutôt qu'à modifier.
+alertmanager/alertmanager.yml
+prometheus/cibles/*.yml

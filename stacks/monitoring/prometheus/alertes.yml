@@ -1,0 +1,96 @@
+# Règles d'alerte FIDFH — évaluées par Prometheus toutes les 30 s.
+#
+# Six règles, toutes exprimées avec les deux exporteurs posés sur chaque VM
+# (node_exporter et cAdvisor). Les alertes portent l'étiquette « vm » (le rôle
+# de la machine) : c'est elle qu'Alertmanager reprend pour grouper et masquer.
+#
+# Les variables entre {{ }} sont remplies par Prometheus au moment de l'alerte
+# ($labels : étiquettes de la série ; $value : sa valeur).
+# Fichier surveillé : une modification est prise en compte sans rechargement.
+# À contrôler : http://<adresse de la VM>:9090/alerts, et /api/v1/rules.
+
+groups:
+  - name: fidfh
+    rules:
+      # 1. VM injoignable : node_exporter ne répond plus depuis 2 minutes.
+      - alert: VmInjoignable
+        expr: up{job="node_exporter"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "VM {{ $labels.vm }} injoignable"
+          description: "node_exporter ne répond plus sur la VM {{ $labels.vm }} ({{ $labels.instance }}) depuis plus de 2 minutes : VM arrêtée, réseau coupé ou port 9100 fermé."
+
+      # 2. cAdvisor sans réponse : plus aucune métrique de conteneurs pour cette VM.
+      - alert: CadvisorSansReponse
+        expr: up{job="cadvisor"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Plus de métriques des conteneurs de {{ $labels.vm }}"
+          description: "cAdvisor ne répond plus sur la VM {{ $labels.vm }} ({{ $labels.instance }}) depuis plus de 2 minutes : ses conteneurs ne sont plus supervisés."
+
+      # 3. Conteneur arrêté. cAdvisor ne fournit pas d'état « arrêté » : un
+      #    conteneur arrêté disparaît simplement de ses métriques. La règle
+      #    repère donc un conteneur vu dans l'heure écoulée (last_over_time,
+      #    qui prolonge chaque série une heure) et vu pour la dernière fois il
+      #    y a plus de 10 minutes. Les séries sont regroupées par nom de
+      #    conteneur : un conteneur recréé par « compose up » porte le même nom,
+      #    il ne déclenche rien. L'alerte s'efface d'elle-même une heure après
+      #    la disparition.
+      #    - image!="" : les conteneurs Docker seuls portent une étiquette
+      #      « image » ; - les services à un seul passage (keycloak-config,
+      #      configurator) s'arrêtent normalement après leur travail : exclus.
+      #    - for: 2m : après un redémarrage de Prometheus, les premières
+      #      métriques reçues effacent la condition avant qu'elle n'alerte.
+      - alert: ConteneurArrete
+        expr: |
+          time() - max by (vm, name) (
+            last_over_time(container_last_seen{image!="", name!~".*(keycloak-config|configurator).*"}[1h])
+          ) > 600
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Conteneur {{ $labels.name }} arrêté sur {{ $labels.vm }}"
+          description: "cAdvisor ne voit plus le conteneur {{ $labels.name }} sur la VM {{ $labels.vm }} depuis {{ $value | humanizeDuration }}."
+
+      # 4. Service sans réponse : le contrôle de santé Docker d'un conteneur
+      #    est en échec. container_health_state vaut 1 si « healthy », 0 si
+      #    « unhealthy » ou « starting », -1 si le conteneur n'a pas de contrôle.
+      - alert: ConteneurSansReponse
+        expr: container_health_state{image!=""} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Contrôle de santé en échec : {{ $labels.name }} sur {{ $labels.vm }}"
+          description: "Docker déclare « unhealthy » ou « starting » le conteneur {{ $labels.name }} de la VM {{ $labels.vm }} depuis plus de 2 minutes : son service ne répond pas."
+
+      # 5. Disque rempli à plus de 85 % (place non disponible rapportée à la
+      #    taille). Systèmes de fichiers de disque seulement : pas tmpfs ni
+      #    les montages des conteneurs.
+      - alert: DisqueSature
+        expr: |
+          100 * (
+            1 - node_filesystem_avail_bytes{fstype=~"ext[234]|xfs|btrfs|zfs"}
+              / node_filesystem_size_bytes{fstype=~"ext[234]|xfs|btrfs|zfs"}
+          ) > 85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Disque de {{ $labels.vm }} rempli à {{ $value | printf "%.1f" }} %'
+          description: "Le système de fichiers {{ $labels.mountpoint }} de la VM {{ $labels.vm }} est rempli à {{ $value | printf \"%.1f\" }} % depuis 10 minutes."
+
+      # 6. Mémoire saturée : moins de 10 % de disponible.
+      - alert: MemoireSaturee
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes * 100 < 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mémoire de {{ $labels.vm }} saturée : {{ $value | printf \"%.1f\" }} % de disponible"
+          description: "Il reste moins de 10 % de mémoire disponible sur la VM {{ $labels.vm }} depuis 5 minutes."

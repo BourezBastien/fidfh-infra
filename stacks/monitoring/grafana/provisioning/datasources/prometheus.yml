@@ -1,0 +1,25 @@
+# Source de données de Grafana, provisionnée — pile « monitoring ».
+#
+# Grafana lit ce fichier au démarrage (répertoire /etc/grafana/provisioning/
+# de l'image). La source ne se règle donc pas à la main, et elle n'est pas
+# modifiable depuis l'interface.
+#
+# « access: proxy » : c'est le serveur Grafana qui appelle Prometheus, sur le
+# réseau interne de Compose (nom du service, port 9090) ; le navigateur n'a
+# pas besoin d'atteindre Prometheus.
+# L'uid est fixe : les tableaux de bord de grafana/dashboards/ le citent.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus FIDFH
+    uid: fidfh-prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      # Intervalle de collecte de Prometheus (prometheus/prometheus.yml).
+      timeInterval: 30s
+      httpMethod: POST

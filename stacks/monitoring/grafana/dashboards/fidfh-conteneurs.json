@@ -1,0 +1,160 @@
+{
+  "uid": "fidfh-conteneurs",
+  "title": "FIDFH — conteneurs",
+  "description": "CPU et mémoire de chaque conteneur Docker, d'après cAdvisor (port 8081). L'étiquette « vm » est le rôle de la machine ; « name » est le nom du conteneur donné par Docker.",
+  "tags": ["fidfh", "conteneurs"],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "schemaVersion": 41,
+  "version": 1,
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "vm",
+        "label": "Machine",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "fidfh-prometheus"
+        },
+        "query": "label_values(container_memory_working_set_bytes{image!=\"\"}, vm)",
+        "definition": "label_values(container_memory_working_set_bytes{image!=\"\"}, vm)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "options": [],
+        "current": {}
+      },
+      {
+        "name": "conteneur",
+        "label": "Conteneur",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "fidfh-prometheus"
+        },
+        "query": "label_values(container_memory_working_set_bytes{image!=\"\", vm=~\"$vm\"}, name)",
+        "definition": "label_values(container_memory_working_set_bytes{image!=\"\", vm=~\"$vm\"}, name)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "options": [],
+        "current": {}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "CPU par conteneur",
+      "description": "Temps de processeur consommé. 100 % = un cœur entièrement occupé ; un conteneur peut dépasser 100 % s'il utilise plusieurs cœurs.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "fidfh-prometheus"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (vm, name) (rate(container_cpu_usage_seconds_total{cpu=\"\", image!=\"\", vm=~\"$vm\", name=~\"$conteneur\"}[$__rate_interval]))",
+          "legendFormat": "{{vm}} · {{name}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": ["lastNotNull", "max"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Mémoire par conteneur",
+      "description": "Ensemble de travail de chaque conteneur : ce qu'il utilise réellement, hors cache de fichiers recyclable. Empilé : le haut de la pile est le total de la machine sélectionnée.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "fidfh-prometheus"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "container_memory_working_set_bytes{image!=\"\", vm=~\"$vm\", name=~\"$conteneur\"}",
+          "legendFormat": "{{vm}} · {{name}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": ["lastNotNull", "max"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    }
+  ]
+}
