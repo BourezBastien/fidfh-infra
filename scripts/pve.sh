@@ -96,7 +96,8 @@ section_services() {
 
 section_utilisateur() {
 	etape "Utilisateur PVE bastien@pam (interface web, avec TOTP à activer par toi)"
-	if ! pveum user list | /usr/bin/grep -q '^bastien@pam'; then
+	# La liste est une table Unicode : le nom est entre bordures, sans ancre possible.
+	if ! pveum user list | /usr/bin/grep -q 'bastien@pam'; then
 		pveum user add bastien@pam --comment "FIDFH : administration"
 		echo "  utilisateur créé"
 	fi
