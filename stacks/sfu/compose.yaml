@@ -1,0 +1,110 @@
+# SFU de la visio Frappe Suite Meet — VM « sfu » (rôle sfu), zone DMZ.
+# Test : 10.30.0.105 — production : 10.30.0.40 (stacks/common/lib.sh).
+#
+# Le SFU (« Selective Forwarding Unit ») officiel de Frappe Suite Meet :
+# l'image ghcr.io/frappe/suite/meet-sfu-server, construite par le dépôt
+# frappe/suite. Il reçoit le flux de chaque participant et le redistribue aux
+# autres. La page Suite (VM « frappe », test-visio.fidfh.org) remet au
+# navigateur un jeton et l'adresse de ce serveur ; le navigateur lui parle
+# ensuite en direct, sans passer par Frappe.
+#
+#   signalisation : TCP 3000, en HTTPS (WSS, Socket.IO).
+#       navigateur → https://test-sfu.fidfh.org → Caddy de la DMZ (10.30.0.101)
+#       → FIDFH_IP:3000
+#   média : UDP 40000 à 40003, chiffré de bout en bout (SRTP/DTLS).
+#       navigateur → adresse publique:4000x → traduction de l'hôte Proxmox
+#       → FIDFH_IP:4000x
+#
+# PORTS À TRANSLATER SUR L'HÔTE PROXMOX vers l'adresse DMZ de cette VM.
+# Même numéro de port des deux côtés : le SFU annonce aux navigateurs
+# l'adresse WEBRTC_ANNOUNCED_IP et le port qu'il écoute
+# (suite/meet/sfu-server/src/mediasoup/WorkerManager.ts:51-61).
+#   40000/udp    média, worker mediasoup n° 1
+#   40001/udp    média, worker mediasoup n° 2
+#   40002/udp    média, worker mediasoup n° 3
+#   40003/udp    média, worker mediasoup n° 4
+#   3478/udp     AUCUNE translation : rien ne l'écoute dans cette pile.
+#                3478 est le port d'un serveur TURN, que Frappe Suite Meet ne
+#                fournit pas et ne sait pas configurer : le dépôt frappe/suite
+#                ne contient aucun serveur STUN ou TURN et le client n'en
+#                déclare aucun (frontend/src/apps/meet/utils/media/
+#                TransportManager.ts:190-201). Les navigateurs joignent donc
+#                directement l'adresse annoncée, sans relais.
+#   3000/tcp     AUCUNE translation : la signalisation ne vient que du Caddy
+#                de la DMZ, qui joint la VM par son adresse (10.30.0.105).
+#
+# Pare-feu de la VM (scripts/vm-hardening.sh, réglages de lib.sh) : en réseau
+# de l'hôte, tout ceci arrive dans la chaîne « input », pas « forward ».
+#   FIDFH_INPUT_TCP   3000 depuis le proxy de la DMZ ;
+#   FIDFH_INPUT_UDP   40000-40003 depuis tous (fidfh_input_udp).
+# check.sh contrôle les deux.
+
+name: fidfh-sfu
+
+services:
+  sfu:
+    # Épinglée au tag que publie le workflow du dépôt (.github/workflows/
+    # meet-sfu-build.yml : type=sha, format=short) et à l'empreinte de son
+    # index. Ce workflow ne publie aucun tag de version : « latest »,
+    # « develop » et ce SHA court, et les deux premiers désignaient cette même
+    # empreinte le 2026-12-09. Le code du SFU y est identique à celui du clone
+    # de référence (_ressources/suite, d09a2ab : mêmes arbres sfu-server,
+    # types et speech-vocabulary.json). Un tag reste réécrivible, une
+    # empreinte non : les changer ensemble, après avoir relu le code.
+    # Image linux/amd64 seule.
+    image: ghcr.io/frappe/suite/meet-sfu-server:002d4ae@sha256:f9d955e7a694590e750a5da0c8e7824579c52576af3fa0554a194daefb80b343
+    restart: unless-stopped
+    # Réseau de l'hôte, le choix du déploiement officiel du dépôt
+    # (suite/meet/sfu-server/deploy/docker-compose.yml:41) : le média UDP
+    # arrive sans traduction de Docker, les tampons de réception de 8 Mio se
+    # règlent sur la VM, et les sockets se voient directement dans la VM
+    # (« ss »). Conséquences : aucune section « ports » (non reconnue dans ce
+    # mode), et le serveur n'écoute que sur FIDFH_IP, jamais sur 0.0.0.0.
+    network_mode: host
+    environment:
+      # Le mode du code, fixé ici : en « development », il autoriserait le
+      # transport RTP brut et contournerait les limites de fréquence
+      # (suite/meet/sfu-server/src/config.ts:339-343).
+      NODE_ENV: production
+      # Secret partagé avec le site Suite : même valeur que « sfu_secret » de
+      # son site_config.json. Il signe les jetons des participants (HS256,
+      # suite/meet/api/meeting.py:89), que le SFU vérifie
+      # (suite/meet/sfu-server/src/server/AuthManager.ts:54). Tiré au hasard
+      # par install.sh.
+      JWT_SECRET: "${SFU_SECRET:?SFU_SECRET manque dans .env (install.sh le tire au hasard)}"
+      # Signalisation : liée à l'adresse de la VM dans la DMZ. L'amont lie
+      # 127.0.0.1 parce que son nginx est sur le même hôte ; ici le Caddy de
+      # la DMZ est une autre machine (src/config.ts:207, src/server.ts:189).
+      HOST: "${FIDFH_IP:?FIDFH_IP manque dans .env (install.sh l'écrit)}"
+      PORT: "3000"
+      # Média : les sockets UDP se lient sur l'adresse de la VM, qui doit
+      # être assignable dans le conteneur — vrai en réseau de l'hôte
+      # (src/config.ts:227-237).
+      WEBRTC_LISTEN_IP: "${FIDFH_IP:?FIDFH_IP manque dans .env (install.sh l'écrit)}"
+      # Adresse annoncée aux navigateurs : l'IPv4 publique vers laquelle
+      # l'hôte Proxmox traduit les ports UDP. Le SFU est « ICE Lite » : il
+      # n'annonce qu'elle (src/config.ts:247-258). Requise en production.
+      WEBRTC_ANNOUNCED_IP: "${WEBRTC_ANNOUNCED_IP:?WEBRTC_ANNOUNCED_IP manque dans .env (adresse publique de traduction de l'hôte)}"
+      # Premier port média, et un worker — donc un port UDP fixe — par worker
+      # (src/mediasoup/WorkerManager.ts:51-61, port = 40000 + rang).
+      # Quatre workers pour quatre ports : 40000 à 40003, la plage ouverte par
+      # le durcissement (fidfh_input_udp, lib.sh) et traduite par l'hôte. Un
+      # changement ici l'est aussi là.
+      WEBRTC_SERVER_PORT: "40000"
+      MEDIASOUP_NUM_WORKERS: "4"
+      MEDIASOUP_WORKER_LOGLEVEL: warn
+      SFU_LOG_LEVEL: info
+      # Non renseignés, donc désactivés (src/config.ts, tous facultatifs) :
+      # STT_SERVER_URL (sous-titres), METRICS_TOKEN (/metrics répond 404),
+      # SENTRY_DSN, RECORDING_GRANT_PERSISTENCE_FILE et
+      # E2EE_ROSTER_PERSISTENCE_DIR. Aucun volume : rien ne persiste hors du
+      # conteneur, et l'enregistrement des réunions n'est pas couvert.
+    healthcheck:
+      # Celui de l'image interroge 127.0.0.1 ; le serveur écoute sur FIDFH_IP.
+      # GET /health répond 200 et un état « healthy »
+      # (src/server/RouteManager.ts:56-64). curl est dans l'image.
+      test: ["CMD", "curl", "-fsS", "-m", "3", "http://${FIDFH_IP}:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

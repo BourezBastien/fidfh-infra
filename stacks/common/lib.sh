@@ -92,7 +92,7 @@ fidfh_fqdn() { printf '%s%s.%s' "$FIDFH_PREFIX" "$1" "$FIDFH_DOMAIN"; }
 # Rôle → noms des applications servies (pour l'affichage).
 fidfh_apps() {
 	case "$1" in
-	proxy) echo "extranet formations chat visio" ;;
+	proxy) echo "id extranet formations chat visio sfu vpn" ;;
 	keycloak) echo "id" ;;
 	frappe) echo "formations chat visio" ;;
 	drupal) echo "extranet" ;;
@@ -113,27 +113,34 @@ fidfh_ssh_from() {
 	passerelle=$(fidfh_ip "$1")
 	echo "${passerelle%.*}.1/32 $(fidfh_ip monitoring)/32"
 }
-fidfh_input_tcp() { echo "9100@$(fidfh_ip monitoring)/32"; }
+fidfh_input_tcp() {
+	case "$1" in
+	# Le SFU de la visio tourne en réseau de l'hôte : sa signalisation (TCP
+	# 3000) arrive dans la chaîne d'entrée, réservée au proxy de la DMZ.
+	sfu) echo "9100@$(fidfh_ip monitoring)/32 3000@$(fidfh_ip proxy)/32" ;;
+	*) echo "9100@$(fidfh_ip monitoring)/32" ;;
+	esac
+}
 
-# Ports UDP ouverts à tous, écoutés par la VM elle-même (hors Docker) : le SFU
-# de la visio publique (plage média et STUN).
+# Ports UDP ouverts à tous, écoutés par la VM elle-même (hors Docker) : la
+# plage média du SFU de la visio publique (un port par ouvrier WebRtc).
 fidfh_input_udp() {
 	case "$1" in
-	sfu) echo "3478@0.0.0.0/0 40000-40003@0.0.0.0/0" ;;
+	sfu) echo "40000-40003@0.0.0.0/0" ;;
 	*) echo "" ;;
 	esac
 }
 
 # Ports publiés par Docker réservés à des sources (« port@source ») : sans
 # entrée pour un port, il n'est joignable de l'extérieur ; « * » : tous publics,
-# par conception (proxy : 80/443 ; VPN : ses protocoles authentifiés ; SFU).
+# par conception (proxy : 80/443 ; VPN : ses protocoles authentifiés).
 # cadvisor (8081) est ajouté par role.sh pour tous les rôles restreints.
 fidfh_docker_sources() {
 	case "$1" in
 	keycloak) echo "8080@$(fidfh_ip proxy)/32" ;;
 	frappe) echo "8080@$(fidfh_ip proxy)/32" ;;
 	drupal) echo "8080@$(fidfh_ip proxy)/32" ;;
-	sfu) echo "*" ;;
+	sfu) echo "" ;;
 	vpn) echo "*" ;;
 	frappe-int) echo "8080@$(fidfh_ip vpn)/32" ;;
 	drupal-int) echo "8080@$(fidfh_ip vpn)/32" ;;
@@ -187,6 +194,9 @@ fidfh_secrets_partages() {
 }
 
 # --- Attentes et contrôles ---------------------------------------------------
+# compose_up : lance ou met à jour la pile, conteneurs obsolètes retirés.
+compose_up() { docker compose up -d --remove-orphans; }
+
 compose_ps() { docker compose ps --format json 2>/dev/null || true; }
 
 # wait_healthy DÉLAI : attend que tous les conteneurs qui ont un point de

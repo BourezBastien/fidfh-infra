@@ -80,6 +80,10 @@ net.ipv4.conf.all.log_martians = 1
 net.ipv4.tcp_syncookies = 1
 net.ipv4.icmp_echo_ignore_broadcasts = 1
 vm.swappiness = 10
+# Tampons maximaux des sockets : demandés par le serveur SFU de la visio
+# (README du dépôt : 8 Mio), sans effet gênant ailleurs.
+net.core.rmem_max = 8388608
+net.core.wmem_max = 8388608
 CONF
 sysctl --system >/dev/null
 echo "  appliqué"

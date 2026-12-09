@@ -75,6 +75,16 @@
 		}
 	}
 
+	# --- SFU de la visio (signalisation) ----------------------------------------
+	# Nom à enregistrement DNS direct : joignable de partout, sans passer par
+	# Cloudflare. WebSocket vers le serveur SFU (réseau de l'hôte de sa VM) ;
+	# les flux médias passent en UDP 40000-40003, traduits par l'hôte, hors de
+	# ce proxy. Caddy n'impose aucun délai aux connexions établies.
+	@sfu host {$FQDN_SFU}
+	handle @sfu {
+		reverse_proxy {$SFU_UPSTREAM}
+	}
+
 	# --- VPN (NetBird, Keycloak Interne) ---------------------------------------
 	# Nom à enregistrement DNS direct : joignable de partout, sans passer par
 	# Cloudflare. Tout le nom va à l'inverseur de la VM VPN, en HTTP/2 en clair

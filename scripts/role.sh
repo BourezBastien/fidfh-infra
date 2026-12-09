@@ -106,7 +106,7 @@ vm_ssh "env FIDFH_SSH_FROM='$(fidfh_ssh_from "$ROLE")' FIDFH_INPUT_TCP='$(fidfh_
 etape "Docker et briques communes"
 vm_ssh "mkdir -p /opt/fidfh && chmod 700 /opt/fidfh"
 tar -C "$REPO_DIR/stacks" -cf - common "$STACK" | vm_ssh "tar -xf - -C /opt/fidfh"
-vm_ssh "bash /opt/fidfh/common/install-commun.sh"
+vm_ssh "cd /opt/fidfh/common && bash install-commun.sh"
 
 # --- 4. Secrets partagés (générés par keycloak et vpn) ---------------------------
 if ls "$SECRETS_DIR"/*.env >/dev/null 2>&1; then
@@ -118,10 +118,10 @@ fi
 
 # --- 5. Pile ----------------------------------------------------------------------
 etape "Installation de la pile $STACK (install.sh, dans la VM)"
-vm_ssh "bash /opt/fidfh/$STACK/install.sh"
+vm_ssh "cd /opt/fidfh/$STACK && bash install.sh"
 
 etape "Contrôles de la pile (check.sh, dans la VM)"
-vm_ssh "bash /opt/fidfh/$STACK/check.sh"
+vm_ssh "cd /opt/fidfh/$STACK && bash check.sh"
 
 # Les secrets que cette pile déclare pour les autres (clients SSO) : rapportés
 # sur l'hôte, en 0600, sans sortie. Les piles qui en ont besoin les reçoivent

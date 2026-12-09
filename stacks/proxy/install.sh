@@ -16,12 +16,13 @@ etape "Proxy de la DMZ : préparation du .env"
 fidfh_secrets_partages
 env_init
 for paire in "FQDN_ID:id" "FQDN_EXTRANET:extranet" "FQDN_FORMATIONS:formations" \
-	"FQDN_CHAT:chat" "FQDN_VISIO:visio" "FQDN_VPN:vpn"; do
+	"FQDN_CHAT:chat" "FQDN_VISIO:visio" "FQDN_SFU:sfu" "FQDN_VPN:vpn"; do
 	env_set "${paire%%:*}" "$(fidfh_fqdn "${paire#*:}")"
 done
 env_set KEYCLOAK_UPSTREAM "$(fidfh_ip keycloak):8080"
 env_set DRUPAL_UPSTREAM "$(fidfh_ip drupal):8080"
 env_set FRAPPE_UPSTREAM "$(fidfh_ip frappe):8080"
+env_set SFU_UPSTREAM "$(fidfh_ip sfu):3000"
 env_set VPN_UPSTREAM "$(fidfh_ip vpn-dmz):8080"
 env_set RESEAUX_INTERNES "$(fidfh_ip proxy | cut -d. -f1-3).0/24 $(fidfh_ip monitoring | cut -d. -f1-3).0/24"
 env_set KEYCLOAK_ADMIN_CIDRS 100.64.0.0/10
