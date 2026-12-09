@@ -80,7 +80,12 @@ KEYS_PUB="$FIDFH_DIR/vm-keys.pub"
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 GATEWAY="${IP%.*}.1"
 TANG_URL="http://$GATEWAY:80"
-SERVE_PORT=8089
+# Un port et un dossier de service par VM : plusieurs créations peuvent tourner
+# en même temps, chacune avec son préseed (qui contient des secrets) isolé.
+SERVE_PORT=$((10000 + VMID % 50000))
+SERVE_DIR="$FACTORY_DIR/serve-$VMID"
+AUTOMATION_KEY="$FACTORY_DIR/id_automation"
+KNOWN_HOSTS="$FACTORY_DIR/known_hosts"
 REPO_RAW=${FIDFH_REPO_URL:-https://raw.githubusercontent.com/BourezBastien/fidfh-infra/main}
 NETBOOT_BASE="https://deb.debian.org/debian/dists/trixie/main/installer-amd64/current/images/netboot/debian-installer/amd64"
 TIMEOUT_INSTALL=${FIDFH_INSTALL_TIMEOUT:-2400}
@@ -101,6 +106,24 @@ if [ ! -s "$KEYS_PUB" ]; then
 	} > "$KEYS_PUB" || true
 fi
 [ -s "$KEYS_PUB" ] || die "aucune clé publique à injecter (cherché dans /home/bastien/.ssh/authorized_keys)"
+
+# Clé d'automatisation de l'hôte : les scripts de rôle l'utilisent, en root
+# sur l'hôte, pour administrer la VM (via bastien et sudo). Elle n'existe que
+# sur l'hôte, dans un dossier en 0700. Sa partie publique est injectée aussi.
+if [ ! -s "$AUTOMATION_KEY" ]; then
+	ssh-keygen -q -t ed25519 -N '' -C fidfh-fabrique -f "$AUTOMATION_KEY"
+fi
+if ! /usr/bin/grep -qFf "$AUTOMATION_KEY.pub" "$KEYS_PUB"; then
+	cat "$AUTOMATION_KEY.pub" >> "$KEYS_PUB"
+fi
+
+# Dernières lignes lisibles de la console : sans séquences de terminaux, et
+# sans les valeurs que l'installateur recopie (il affiche la commande en échec).
+console_tail() {
+	sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b(0[^\x1b]*\x1b(B//g' "$CONSOLE_LOG" 2>/dev/null |
+		tr -d '\r' | sed "s/printf '%s' '[^']*'/printf (valeur masquee)/g" |
+		/usr/bin/grep -a -E "$1" | tail -n "${2:-20}"
+}
 
 # --- 1. Noyau et initrd d'installation (téléchargés une fois) ----------------
 if [ ! -s "$FACTORY_DIR/linux" ] || [ ! -s "$FACTORY_DIR/initrd.gz" ]; then
@@ -127,7 +150,14 @@ BASTIEN_HASH=$(printf '%s' "$BASTIEN_PASS" | openssl passwd -6 -stdin)
 # --- 4. Rendu du préseed pour cette VM ---------------------------------------
 # Les délimiteurs « | » évitent tout conflit avec « / » et « $ » des valeurs
 # (base64 et hachage sha-crypt n'en contiennent pas).
-PRESEED="$FACTORY_DIR/preseed-$VMID.cfg"
+#
+# Le préseed contient la phrase de passe LUKS : il est servi dans un dossier
+# propre à la VM, dont le nom est tiré au hasard (256 bits). Le voisinage du
+# pont ne peut ni le deviner ni le voir dans une liste de dossier.
+SERVE_TOKEN=$(openssl rand -hex 32)
+mkdir -p "$SERVE_DIR"
+chmod 700 "$SERVE_DIR"
+PRESEED="$SERVE_DIR/preseed.cfg"
 sed -e "s|@HOSTNAME@|$NAME|g" \
 	-e "s|@IP@|$IP|g" \
 	-e "s|@GW@|$GATEWAY|g" \
@@ -138,12 +168,13 @@ sed -e "s|@HOSTNAME@|$NAME|g" \
 chmod 600 "$PRESEED"
 
 # --- 5. Serveur HTTP éphémère pour le préseed ---------------------------------
-etape "Service du préseed sur $GATEWAY:$SERVE_PORT"
-cd "$FACTORY_DIR"
-python3 -m http.server "$SERVE_PORT" --bind "$GATEWAY" >/dev/null \
-	2> "$FACTORY_DIR/http-$VMID.log" &
+etape "Service du préseed sur $GATEWAY:$SERVE_PORT (dossier à jeton)"
+(
+	cd "$SERVE_DIR" && exec python3 -m http.server "$SERVE_PORT" --bind "$GATEWAY" >/dev/null \
+		2> "$FACTORY_DIR/http-$VMID.log"
+) &
 HTTP_PID=$!
-trap 'kill "$HTTP_PID" "${READER_PID:-}" 2>/dev/null || true' EXIT
+trap 'kill "$HTTP_PID" "${READER_PID:-}" 2>/dev/null || true; rm -f "$PRESEED"; rmdir "$SERVE_DIR" 2>/dev/null || true' EXIT
 sleep 1
 
 # --- 6. Création de la VM ------------------------------------------------------
@@ -168,7 +199,7 @@ qm create "$VMID" \
 # de la VM (pmxcfs). Toutes les valeurs ont été contraintes par les validations
 # ci-dessus ; le contenu ne peut contenir que leurs alphabets sûrs.
 cat >> "/etc/pve/qemu-server/$VMID.conf" <<EOF
-args: -kernel $FACTORY_DIR/linux -initrd $FACTORY_DIR/initrd.gz -append 'priority=critical auto-install/enable=true debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=fr console=ttyS0,115200n8 netcfg/disable_dhcp=true netcfg/get_ipaddress=$IP netcfg/get_netmask=255.255.255.0 netcfg/get_gateway=$GATEWAY netcfg/get_nameservers=1.1.1.1 netcfg/confirm_static=true url=http://$GATEWAY:$SERVE_PORT/preseed-$VMID.cfg'
+args: -kernel $FACTORY_DIR/linux -initrd $FACTORY_DIR/initrd.gz -append 'priority=critical auto-install/enable=true debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=fr console=ttyS0,115200n8 netcfg/disable_dhcp=true netcfg/get_ipaddress=$IP netcfg/get_netmask=255.255.255.0 netcfg/get_gateway=$GATEWAY netcfg/get_nameservers=1.1.1.1 netcfg/confirm_static=true url=http://$GATEWAY:$SERVE_PORT/$SERVE_TOKEN/preseed.cfg'
 EOF
 
 etape "Installation Debian (préseed crypto + Clevis) ; la VM s'éteint à la fin"
@@ -225,9 +256,18 @@ while true; do
 	etat_vm=$(qm status "$VMID" 2>/dev/null || true)
 	/usr/bin/grep -q 'status: stopped' <<< "$etat_vm" && break
 	n=$((n + 1))
+	# Échec déclaré par le préseed (late_command) : on arrête tout de suite,
+	# sans attendre la fin du délai. Seules les lignes de diagnostic sont
+	# montrées : la console recopie aussi les valeurs du préseed.
+	if /usr/bin/grep -aq 'ECHEC :' "$CONSOLE_LOG" 2>/dev/null; then
+		qm stop "$VMID" >/dev/null 2>&1 || true
+		echo "--- diagnostic de l'installateur ---"
+		console_tail 'FIDFH-DEBUG|ECHEC' 20
+		die "l'installation a échoué (voir ECHEC ci-dessus) ; console complète : $CONSOLE_LOG (racine uniquement)"
+	fi
 	if [ "$n" -ge "$ATTENTES" ]; then
-		echo "--- console série (dernières lignes) ---"
-		tail -n 20 "$CONSOLE_LOG" 2>/dev/null
+		echo "--- console série (dernières lignes, valeurs masquées) ---"
+		console_tail '.' 20
 		die "installation trop longue (${TIMEOUT_INSTALL}s) ; console complète : $CONSOLE_LOG"
 	fi
 	sleep 10
@@ -257,7 +297,21 @@ until (exec 3<>"/dev/tcp/$IP/22") 2>/dev/null; do
 	fi
 	sleep 10
 done
-echo "  VM déverrouillée et SSH joignable sur $IP"
+echo "  port SSH ouvert sur $IP"
+
+# Connexion réelle : bastien par la clé d'automatisation, sudo sans mot de
+# passe (ce dont les scripts de rôle ont besoin).
+n=0
+until ssh -i "$AUTOMATION_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
+	-o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
+	-o UserKnownHostsFile="$KNOWN_HOSTS" "bastien@$IP" 'sudo -n true' 2>/dev/null; do
+	n=$((n + 1))
+	if [ "$n" -ge 18 ]; then
+		die "SSH utilisable sur $IP, mais login par clé ou sudo sans mot de passe refusé après 3 min. Console : qm terminal $VMID"
+	fi
+	sleep 10
+done
+echo "  VM déverrouillée, SSH par clé et sudo sans mot de passe : OK sur $IP"
 
 # --- 8. Secrets consignés sur l'hôte -------------------------------------------
 {
