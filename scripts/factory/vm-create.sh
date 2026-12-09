@@ -72,6 +72,30 @@ for octet in ${IP//./ }; do
 	[ "$octet" -le 255 ] || die "octet IPv4 invalide dans $IP"
 done
 
+# Seconde carte (facultative) : FIDFH_NET1="pont adresse" — la VM du VPN, qui
+# a un pied dans chaque zone. Sa passerelle par défaut est celle de cette
+# seconde carte ; la première n'a pas de passerelle.
+NET1_BRIDGE=${FIDFH_NET1%% *}
+NET1_IP=${FIDFH_NET1#* }
+if [ -n "${FIDFH_NET1:-}" ]; then
+	[[ $FIDFH_NET1 == *\ * ]] || die "FIDFH_NET1 : « pont adresse » attendu"
+	need_bridge NET1_BRIDGE "$NET1_BRIDGE"
+	need_ipv4 NET1_IP "$NET1_IP"
+	[[ $NET1_IP =~ ^10\.(10|30)\.0\.[0-9]{1,3}$ ]] || die "FIDFH_NET1 : IP hors des zones FIDFH"
+	for octet in ${NET1_IP//./ }; do
+		[ "$octet" -le 255 ] || die "octet IPv4 invalide dans $NET1_IP"
+	done
+	[ "${NET1_IP%.*}" != "${IP%.*}" ] || die "FIDFH_NET1 : même réseau que la première carte"
+	NET1_GW="${NET1_IP%.*}.1"
+	# Deux cartes : l'installateur demande laquelle configurer. Répondu sur la
+	# ligne de noyau (le préseed arrive après, par le réseau) : la première
+	# carte virtio de Proxmox est ens18.
+	NET1_ARGS="netcfg/choose_interface=ens18"
+else
+	NET1_GW=$GATEWAY
+	NET1_ARGS=""
+fi
+
 FIDFH_DIR=/root/fidfh
 FACTORY_DIR="$FIDFH_DIR/factory"
 SECRETS_DIR="$FIDFH_DIR/vms"
@@ -80,10 +104,9 @@ KEYS_PUB="$FIDFH_DIR/vm-keys.pub"
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 GATEWAY="${IP%.*}.1"
 TANG_URL="http://$GATEWAY:80"
-# Un port et un dossier de service par VM : plusieurs créations peuvent tourner
-# en même temps, chacune avec son préseed (qui contient des secrets) isolé.
+# Un port de service par VM : plusieurs créations peuvent tourner en même
+# temps, chacune avec son préseed et son serveur dédié.
 SERVE_PORT=$((10000 + VMID % 50000))
-SERVE_DIR="$FACTORY_DIR/serve-$VMID"
 AUTOMATION_KEY="$FACTORY_DIR/id_automation"
 KNOWN_HOSTS="$FACTORY_DIR/known_hosts"
 REPO_RAW=${FIDFH_REPO_URL:-https://raw.githubusercontent.com/BourezBastien/fidfh-infra/main}
@@ -151,31 +174,41 @@ BASTIEN_HASH=$(printf '%s' "$BASTIEN_PASS" | openssl passwd -6 -stdin)
 # Les délimiteurs « | » évitent tout conflit avec « / » et « $ » des valeurs
 # (base64 et hachage sha-crypt n'en contiennent pas).
 #
-# Le préseed contient la phrase de passe LUKS : il est servi dans un dossier
-# propre à la VM, dont le nom est tiré au hasard (256 bits). Le voisinage du
-# pont ne peut ni le deviner ni le voir dans une liste de dossier.
+# Le préseed contient la phrase de passe LUKS : il est servi par un serveur
+# dédié (serve-preseed.py) qui ne répond qu'à un chemin à jeton, tiré au hasard
+# (256 bits) et porté par la seule ligne de noyau de cette VM. Le fichier
+# rendu est effacé dès que le serveur l'a lu en mémoire.
 SERVE_TOKEN=$(openssl rand -hex 32)
-mkdir -p "$SERVE_DIR"
-chmod 700 "$SERVE_DIR"
-PRESEED="$SERVE_DIR/preseed.cfg"
-sed -e "s|@HOSTNAME@|$NAME|g" \
-	-e "s|@IP@|$IP|g" \
-	-e "s|@GW@|$GATEWAY|g" \
-	-e "s|@PASSPHRASE@|$PASSPHRASE|g" \
-	-e "s|@BASTIEN_HASH@|$BASTIEN_HASH|g" \
-	-e "s|@TANG_URL@|$TANG_URL|g" \
-	"$TEMPLATE" > "$PRESEED"
-chmod 600 "$PRESEED"
+PRESEED="$FACTORY_DIR/preseed-$VMID.cfg"
+(umask 077
+	sed -e "s|@HOSTNAME@|$NAME|g" \
+		-e "s|@IP@|$IP|g" \
+		-e "s|@GW@|$GATEWAY|g" \
+		-e "s|@PASSPHRASE@|$PASSPHRASE|g" \
+		-e "s|@BASTIEN_HASH@|$BASTIEN_HASH|g" \
+		-e "s|@TANG_URL@|$TANG_URL|g" \
+		"$TEMPLATE" > "$PRESEED")
 
 # --- 5. Serveur HTTP éphémère pour le préseed ---------------------------------
-etape "Service du préseed sur $GATEWAY:$SERVE_PORT (dossier à jeton)"
-(
-	cd "$SERVE_DIR" && exec python3 -m http.server "$SERVE_PORT" --bind "$GATEWAY" >/dev/null \
-		2> "$FACTORY_DIR/http-$VMID.log"
-) &
+etape "Service du préseed sur $GATEWAY:$SERVE_PORT (chemin à jeton)"
+[ -f "$SCRIPT_DIR/serve-preseed.py" ] || die "serve-preseed.py introuvable à côté de vm-create.sh"
+python3 "$SCRIPT_DIR/serve-preseed.py" "$SERVE_PORT" "$GATEWAY" "$SERVE_TOKEN" \
+	< "$PRESEED" >/dev/null 2> "$FACTORY_DIR/http-$VMID.log" &
 HTTP_PID=$!
-trap 'kill "$HTTP_PID" "${READER_PID:-}" 2>/dev/null || true; rm -f "$PRESEED"; rmdir "$SERVE_DIR" 2>/dev/null || true' EXIT
-sleep 1
+trap 'kill "$HTTP_PID" "${READER_PID:-}" 2>/dev/null || true; rm -f "$PRESEED"' EXIT
+# Le fichier n'est effacé qu'une fois le serveur déclaré prêt (contenu lu).
+n=0
+until /usr/bin/grep -q 'prêt' "$FACTORY_DIR/http-$VMID.log" 2>/dev/null; do
+	if ! kill -0 "$HTTP_PID" 2>/dev/null; then
+		echo "--- http-$VMID.log ---"
+		cat "$FACTORY_DIR/http-$VMID.log"
+		die "le serveur de préseed n'a pas démarré (port $SERVE_PORT occupé ?)"
+	fi
+	n=$((n + 1))
+	[ "$n" -lt 20 ] || die "le serveur de préseed ne se déclare pas prêt"
+	sleep 0.5
+done
+rm -f "$PRESEED"
 
 # --- 6. Création de la VM ------------------------------------------------------
 if qm status "$VMID" >/dev/null 2>&1; then
@@ -189,6 +222,7 @@ qm create "$VMID" \
 	--scsihw virtio-scsi-pci \
 	--scsi0 "local:$DISK,format=qcow2" \
 	--net0 "virtio,bridge=$BRIDGE" \
+	$( [ -n "${FIDFH_NET1:-}" ] && echo "--net1 virtio,bridge=$NET1_BRIDGE" ) \
 	--serial0 socket \
 	--vga serial0 \
 	--agent 1 \
@@ -199,7 +233,7 @@ qm create "$VMID" \
 # de la VM (pmxcfs). Toutes les valeurs ont été contraintes par les validations
 # ci-dessus ; le contenu ne peut contenir que leurs alphabets sûrs.
 cat >> "/etc/pve/qemu-server/$VMID.conf" <<EOF
-args: -kernel $FACTORY_DIR/linux -initrd $FACTORY_DIR/initrd.gz -append 'priority=critical auto-install/enable=true debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=fr console=ttyS0,115200n8 netcfg/disable_dhcp=true netcfg/get_ipaddress=$IP netcfg/get_netmask=255.255.255.0 netcfg/get_gateway=$GATEWAY netcfg/get_nameservers=1.1.1.1 netcfg/confirm_static=true url=http://$GATEWAY:$SERVE_PORT/$SERVE_TOKEN/preseed.cfg'
+args: -kernel $FACTORY_DIR/linux -initrd $FACTORY_DIR/initrd.gz -append 'priority=critical auto-install/enable=true debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=fr console=ttyS0,115200n8 netcfg/disable_dhcp=true netcfg/get_ipaddress=$IP netcfg/get_netmask=255.255.255.0 netcfg/get_gateway=$GATEWAY netcfg/get_nameservers=1.1.1.1 netcfg/confirm_static=true $NET1_ARGS url=http://$GATEWAY:$SERVE_PORT/$SERVE_TOKEN/preseed.cfg'
 EOF
 
 etape "Installation Debian (préseed crypto + Clevis) ; la VM s'éteint à la fin"
@@ -265,6 +299,13 @@ while true; do
 		console_tail 'FIDFH-DEBUG|ECHEC' 20
 		die "l'installation a échoué (voir ECHEC ci-dessus) ; console complète : $CONSOLE_LOG (racine uniquement)"
 	fi
+	# Préseed non récupéré : l'installateur repart en mode manuel et attend.
+	if /usr/bin/grep -aq 'could not be retrieved' "$CONSOLE_LOG" 2>/dev/null; then
+		qm stop "$VMID" >/dev/null 2>&1 || true
+		echo "--- http-$VMID.log ---"
+		cat "$FACTORY_DIR/http-$VMID.log" 2>/dev/null
+		die "l'installateur n'a pas pu récupérer le préseed (voir ci-dessus)"
+	fi
 	if [ "$n" -ge "$ATTENTES" ]; then
 		echo "--- console série (dernières lignes, valeurs masquées) ---"
 		console_tail '.' 20
@@ -280,8 +321,16 @@ etape "Bascule sur cloud-init (utilisateur, clés, adresse statique)"
 qm set "$VMID" --delete args
 qm set "$VMID" --delete ide2 2>/dev/null || true
 qm set "$VMID" --ide2 local:cloudinit
+if [ -n "${FIDFH_NET1:-}" ]; then
+	NET0_CONFIG="ip=$IP/24"
+	NET1_CONFIG=(--net1 "virtio,bridge=$NET1_BRIDGE" --ipconfig1 "ip=$NET1_IP/24,gw=$NET1_GW")
+else
+	NET0_CONFIG="ip=$IP/24,gw=$GATEWAY"
+	NET1_CONFIG=()
+fi
 qm set "$VMID" \
-	--ipconfig0 "ip=$IP/24,gw=$GATEWAY" \
+	--ipconfig0 "$NET0_CONFIG" \
+	"${NET1_CONFIG[@]}" \
 	--ciuser bastien \
 	--sshkeys "$KEYS_PUB" \
 	--nameserver "1.1.1.1 9.9.9.9" \
