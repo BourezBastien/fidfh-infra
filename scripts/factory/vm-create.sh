@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+#
+# Fabrique FIDFH : crée une VM Debian 13 chiffrée (LVM sur LUKS2), avec
+# cloud-init pour l'utilisateur et l'adresse, et Clevis lié au Tang de l'hôte.
+#
+#   vm-create.sh <vmid> <nom> <bridge> <ip> <cores> <mem-mib> <disk-gio>
+#   vm-create.sh 110 test-factory vmbr2 10.30.0.99 2 2048 16
+#
+# Méthode (validée contre le guide d'installation Debian 13 et les docs Clevis,
+# voir docs/decisions.md) :
+#   1. le noyau et l'initrd d'installation Debian (netboot, téléchargés une
+#      fois sur l'hôte) sont démarrés directement par la VM (ligne args: du
+#      fichier de configuration de la VM), le préseed est servi par l'hôte sur
+#      son adresse de bridge ;
+#   2. le préseed partitionne en méthode « crypto » (/boot en clair, le reste
+#      en LVM sur LUKS2, swap chiffré), installe cloud-init, lie Clevis au
+#      Tang de l'hôte pendant l'installation, pose l'adresse statique dans
+#      l'initramfs (IP= sur la ligne de noyau), puis éteint la VM ;
+#   3. bascule sur cloud-init (disque cloudinit de Proxmox) : utilisateur
+#      bastien, clés publiques, adresse statique ; démarrage ; la VM est
+#      joignable en SSH dès qu'elle est déverrouillée.
+#
+# Secrets : la phrase de passe LUKS de secours et le mot de passe de bastien
+# sont tirés au hasard et écrits dans /root/fidfh/vms/<nom>.txt (0600), jamais
+# affichés ni jamais écrits dans Git. En production, Bastien remplacera la
+# phrase de secours par la sienne (cryptsetup luksChangeKey en session SSH
+# root, phrase saisie au clavier).
+# Clés SSH : les clés publiques autorisées pour bastien sur l'hôte sont
+# injectées aux VM ; le poste de Bastien se connecte avec sa clé habituelle.
+
+set -euo pipefail
+
+[ "$(id -u)" = 0 ] || { echo "erreur : à lancer en root sur l'hôte Proxmox" >&2; exit 1; }
+command -v pveversion >/dev/null || { echo "erreur : ce n'est pas l'hôte Proxmox" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "erreur : python3 requis sur l'hôte" >&2; exit 1; }
+command -v curl >/dev/null || { echo "erreur : curl requis sur l'hôte" >&2; exit 1; }
+
+if [ $# -ne 7 ]; then
+	echo "usage : $0 <vmid> <nom> <bridge> <ip> <cores> <mem-mib> <disk-gio>" >&2
+	exit 2
+fi
+
+VMID=$1
+NAME=$2
+BRIDGE=$3
+IP=$4
+CORES=$5
+MEM=$6
+DISK=$7
+
+# --- Validation stricte des entrées : chaque valeur est contrainte à un
+# --- alphabet sûr avant toute interpolation dans un fichier ou une commande.
+need_num() { [[ $2 =~ ^[0-9]{1,9}$ ]] || die "$1 invalide (nombre attendu) : « $2 »"; }
+need_ipv4() { [[ $2 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || die "$1 invalide (IPv4 attendue) : « $2 »"; }
+need_name() { [[ $2 =~ ^[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$ ]] || die "$1 invalide (nom d'hôte : lettres, chiffres, tirets) : « $2 »"; }
+need_bridge() { [[ $2 =~ ^vmbr[0-9]{1,3}$ ]] || die "$1 invalide (vmbr<N> attendu) : « $2 »"; }
+
+die() { echo "erreur : $*" >&2; exit 1; }
+etape() { echo "== $*"; }
+
+need_num VMID "$VMID"
+need_name NAME "$NAME"
+need_bridge BRIDGE "$BRIDGE"
+need_ipv4 IP "$IP"
+need_num CORES "$CORES"
+need_num MEM "$MEM"
+need_num DISK "$DISK"
+# Les adresses restent dans les zones FIDFH (interne ou DMZ).
+[[ $IP =~ ^10\.(10|30)\.0\.[0-9]{1,3}$ ]] || die "IP hors des zones FIDFH (10.10.0.0/24, 10.30.0.0/24) : $IP"
+for octet in "${IP//./ }"; do
+	[ "$octet" -le 255 ] || die "octet IPv4 invalide dans $IP"
+done
+
+FIDFH_DIR=/root/fidfh
+FACTORY_DIR="$FIDFH_DIR/factory"
+SECRETS_DIR="$FIDFH_DIR/vms"
+SECRETS="$SECRETS_DIR/$NAME.txt"
+KEYS_PUB="$FIDFH_DIR/vm-keys.pub"
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+GATEWAY="${IP%.*}.1"
+TANG_URL="http://$GATEWAY:80"
+SERVE_PORT=8089
+REPO_RAW=${FIDFH_REPO_URL:-https://raw.githubusercontent.com/BourezBastien/fidfh-infra/main}
+NETBOOT_BASE="https://deb.debian.org/debian/dists/trixie/main/installer-amd64/current/images/netboot/debian-installer/amd64"
+TIMEOUT_INSTALL=${FIDFH_INSTALL_TIMEOUT:-2400}
+TIMEOUT_BOOT=${FIDFH_BOOT_TIMEOUT:-420}
+
+mkdir -p "$FIDFH_DIR" "$FACTORY_DIR" "$SECRETS_DIR"
+chmod 700 "$FIDFH_DIR" "$SECRETS_DIR" 2>/dev/null || true
+
+# --- 0. Clés publiques injectées aux VM --------------------------------------
+# Les clés autorisées pour bastien sur l'hôte, plus un fichier facultatif
+# vm-keys.pub.extra (une clé par ligne) pour les autres postes.
+if [ ! -s "$KEYS_PUB" ]; then
+	{
+		/usr/bin/grep -hE '^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp[0-9]+) ' \
+			/home/bastien/.ssh/authorized_keys 2>/dev/null || true
+		/usr/bin/grep -hE '^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp[0-9]+) ' \
+			"$FIDFH_DIR/vm-keys.pub.extra" 2>/dev/null || true
+	} > "$KEYS_PUB" || true
+fi
+[ -s "$KEYS_PUB" ] || die "aucune clé publique à injecter (cherché dans /home/bastien/.ssh/authorized_keys)"
+
+# --- 1. Noyau et initrd d'installation (téléchargés une fois) ----------------
+if [ ! -s "$FACTORY_DIR/linux" ] || [ ! -s "$FACTORY_DIR/initrd.gz" ]; then
+	etape "Téléchargement du noyau et de l'initrd d'installation Debian 13 (netboot)"
+	curl -fsSL -o "$FACTORY_DIR/linux" "$NETBOOT_BASE/linux"
+	curl -fsSL -o "$FACTORY_DIR/initrd.gz" "$NETBOOT_BASE/initrd.gz"
+fi
+[ -s "$FACTORY_DIR/linux" ] || die "noyau d'installation manquant"
+[ -s "$FACTORY_DIR/initrd.gz" ] || die "initrd d'installation manquant"
+
+# --- 2. Modèle de préseed (du dépôt local, sinon du dépôt GitHub) ------------
+TEMPLATE="$SCRIPT_DIR/preseed.cfg"
+if [ ! -f "$TEMPLATE" ]; then
+	curl -fsSL -o "$FACTORY_DIR/preseed.cfg" "$REPO_RAW/scripts/factory/preseed.cfg"
+	TEMPLATE="$FACTORY_DIR/preseed.cfg"
+fi
+[ -f "$TEMPLATE" ] || die "modèle de préseed introuvable ($SCRIPT_DIR/preseed.cfg)"
+
+# --- 3. Secrets tirés au hasard ----------------------------------------------
+PASSPHRASE=$(openssl rand -base64 24)
+BASTIEN_PASS=$(openssl rand -base64 18)
+BASTIEN_HASH=$(printf '%s' "$BASTIEN_PASS" | openssl passwd -6 -stdin)
+
+# --- 4. Rendu du préseed pour cette VM ---------------------------------------
+# Les délimiteurs « | » évitent tout conflit avec « / » et « $ » des valeurs
+# (base64 et hachage sha-crypt n'en contiennent pas).
+PRESEED="$FACTORY_DIR/preseed-$VMID.cfg"
+sed -e "s|@HOSTNAME@|$NAME|g" \
+	-e "s|@IP@|$IP|g" \
+	-e "s|@GW@|$GATEWAY|g" \
+	-e "s|@PASSPHRASE@|$PASSPHRASE|g" \
+	-e "s|@BASTIEN_HASH@|$BASTIEN_HASH|g" \
+	"$TEMPLATE" > "$PRESEED"
+chmod 600 "$PRESEED"
+
+# --- 5. Serveur HTTP éphémère pour le préseed ---------------------------------
+etape "Service du préseed sur $GATEWAY:$SERVE_PORT"
+cd "$FACTORY_DIR"
+python3 -m http.server "$SERVE_PORT" --bind "$GATEWAY" >/dev/null 2>&1 &
+HTTP_PID=$!
+trap 'kill "$HTTP_PID" 2>/dev/null || true' EXIT
+sleep 1
+
+# --- 6. Création de la VM ------------------------------------------------------
+if qm status "$VMID" >/dev/null 2>&1; then
+	die "la VM $VMID existe déjà"
+fi
+etape "Création de la VM $VMID ($NAME, $CORES c / ${MEM}M / ${DISK}G sur $BRIDGE en $IP)"
+qm create "$VMID" \
+	--name "$NAME" \
+	--cores "$CORES" \
+	--memory "$MEM" \
+	--scsihw virtio-scsi-pci \
+	--scsi0 "local:$DISK,format=qcow2" \
+	--net0 "virtio,bridge=$BRIDGE" \
+	--serial0 socket \
+	--vga serial0 \
+	--agent 1 \
+	--ostype l26 \
+	--boot 'order=scsi0'
+
+# Ligne de démarrage d'installation : écrite dans le fichier de configuration
+# de la VM (pmxcfs). Toutes les valeurs ont été contraintes par les validations
+# ci-dessus ; le contenu ne peut contenir que leurs alphabets sûrs.
+cat >> "/etc/pve/qemu-server/$VMID.conf" <<EOF
+args: -kernel $FACTORY_DIR/linux -initrd $FACTORY_DIR/initrd.gz -append 'auto=true priority=critical console=ttyS0,115200n8 netcfg/disable_dhcp=true netcfg/get_ipaddress=$IP netcfg/get_netmask=255.255.255.0 netcfg/get_gateway=$GATEWAY netcfg/get_nameservers=1.1.1.1 netcfg/confirm_static=true url=http://$GATEWAY:$SERVE_PORT/preseed-$VMID.cfg'
+EOF
+
+etape "Installation Debian (préseed crypto + Clevis) ; la VM s'éteint à la fin"
+qm start "$VMID"
+
+DEADLINE=$((SECONDS + TIMEOUT_INSTALL))
+while ! qm status "$VMID" 2>/dev/null | /usr/bin/grep -q 'status: stopped'; do
+	if [ "$SECONDS" -ge "$DEADLINE" ]; then
+		die "installation trop longue (${TIMEOUT_INSTALL}s). Suivre la console : qm terminal $VMID"
+	fi
+	sleep 10
+done
+qm wait "$VMID" --timeout 120 >/dev/null 2>&1 || true
+echo "  installation terminée, VM éteinte"
+
+# --- 7. Bascule sur cloud-init -------------------------------------------------
+etape "Bascule sur cloud-init (utilisateur, clés, adresse statique)"
+qm set "$VMID" --delete args
+qm set "$VMID" --delete ide2 2>/dev/null || true
+qm set "$VMID" --ide2 local:cloudinit
+qm set "$VMID" \
+	--ipconfig0 "ip=$IP,gw=$GATEWAY" \
+	--ciuser bastien \
+	--sshkeys "$KEYS_PUB" \
+	--nameserver "1.1.1.1 9.9.9.9" \
+	--ciupgrade 1
+qm set "$VMID" --boot 'order=scsi0'
+
+etape "Démarrage et attente du déverrouillage (Clevis → Tang) puis de SSH"
+qm start "$VMID"
+DEADLINE=$((SECONDS + TIMEOUT_BOOT))
+until (exec 3<>"/dev/tcp/$IP/22") 2>/dev/null; do
+	if [ "$SECONDS" -ge "$DEADLINE" ]; then
+		die "la VM ne répond pas en SSH après ${TIMEOUT_BOOT}s : déverrouillage ou cloud-init en cause. Console : qm terminal $VMID"
+	fi
+	sleep 10
+done
+echo "  VM déverrouillée et SSH joignable sur $IP"
+
+# --- 8. Secrets consignés sur l'hôte -------------------------------------------
+{
+	echo "# VM $NAME (vmid $VMID) — créée le $(date '+%Y-%m-%d %H:%M')"
+	echo "# Phrase de passe LUKS de secours (slot initial ; à remplacer par la tienne"
+	echo "# en production : cryptsetup luksChangeKey en root dans la VM)."
+	echo "luks_passphrase=$PASSPHRASE"
+	echo "# Mot de passe du compte bastien (SSH est aux clés ; sert en console)."
+	echo "bastien_password=$BASTIEN_PASS"
+	echo "ip=$IP"
+	echo "vmid=$VMID"
+} > "$SECRETS"
+chmod 600 "$SECRETS"
+
+etape "Terminé : $NAME ($VMID) sur $IP"
+echo "  secrets : $SECRETS (0600) — à lire, puis à conserver dans ton gestionnaire"
+echo "  SSH : ssh bastien@$IP   (ta clé habituelle)"
