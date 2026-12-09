@@ -67,14 +67,14 @@ appliquer_regles() {
 # Retire les traductions restées vers des VM qui n'existent plus (adresses
 # des anciennes machines, hors table actuelle) : règle par règle, par son numéro.
 # Les numéros comptent les règles seules : la ligne de politique (-P) que
-# liste aussi « -S » n'en est pas une.
+# liste aussi « -S » n'en est pas une. Une recherche vide n'est pas une erreur.
 retirer_anciennes() {
 	local numero
 	while true; do
 		numero=$(iptables -t nat -S PREROUTING | /usr/bin/grep -v -- '^-P' |
 			/usr/bin/grep -n -- '--to-destination' |
 			/usr/bin/grep -v 'FIDFH_DNAT' |
-			/usr/bin/grep -vE -- "--to-destination ($PROXY|$SFU):" | head -n 1 | cut -d: -f1)
+			/usr/bin/grep -vE -- "--to-destination ($PROXY|$SFU):" | head -n 1 | cut -d: -f1 || true)
 		[ -n "$numero" ] || break
 		iptables -t nat -D PREROUTING "$numero"
 	done
@@ -108,7 +108,8 @@ cp -p "$INTERFACES" "$INTERFACES.avant-fidfh-$(date +%Y%m%d-%H%M%S)"
 {
 	# Le fichier sans les traductions de destination (les siennes et les
 	# anciennes), ni leurs titres, ni le bloc FIDFH d'un passage précédent.
-	/usr/bin/grep -vE '^[[:space:]]*(post-up|post-down)[[:space:]].*(-t nat -[AD] PREROUTING|-j DNAT)|^# [12]\. Ports ' "$INTERFACES" |
+	# Rien à retirer n'est pas une erreur : le fichier passe tel quel.
+	{ /usr/bin/grep -vE '^[[:space:]]*(post-up|post-down)[[:space:]].*(-t nat -[AD] PREROUTING|-j DNAT)|^# [12]\. Ports ' "$INTERFACES" || true; } |
 		awk '/^# --- FIDFH : traductions de ports/ { sauter = 1 } /^# --- fin FIDFH/ { sauter = 0; next } !sauter'
 	echo '# --- FIDFH : traductions de ports (scripts/host-nat.sh <test|prod>) ---'
 	printf "post-up sh -c '%s'\n" "$commande"
