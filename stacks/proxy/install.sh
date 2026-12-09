@@ -3,10 +3,12 @@
 # Proxy de la DMZ — installation et mise à jour de la pile, en root DANS la VM
 # (rôle « proxy », par scripts/role.sh ; répertoire /opt/fidfh/proxy).
 #
-#   1. .env : noms publics et adresses en amont calculés, plages, jeton
-#      Cloudflare apporté par l'hôte (DNS-01 du certificat joker) ;
-#   2. pile levée, certificat joker demandé ;
-#   3. contrôles.
+#   1. .env : noms publics et adresses en amont calculés, plages ;
+#   2. certificat du joker *.fidfh.org (conf/tls.caddy) : DNS-01 auprès de
+#      Cloudflare si le jeton de la zone est présent (apporté par l'hôte), sinon
+#      autorité locale de Caddy — reconnue des seuls clients qui ont sa racine ;
+#   3. pile levée, certificat émis ;
+#   4. contrôles.
 #
 # Aucun secret n'est affiché. Idempotent.
 
@@ -26,32 +28,73 @@ env_set SFU_UPSTREAM "$(fidfh_ip sfu):3000"
 env_set VPN_UPSTREAM "$(fidfh_ip vpn-dmz):8080"
 env_set RESEAUX_INTERNES "$(fidfh_ip proxy | cut -d. -f1-3).0/24 $(fidfh_ip monitoring | cut -d. -f1-3).0/24"
 env_set KEYCLOAK_ADMIN_CIDRS 100.64.0.0/10
-if [ -z "${CF_API_TOKEN:-}" ]; then
-	die "CF_API_TOKEN manque : poser le jeton Cloudflare (portée DNS:Edit de la zone fidfh.org) dans /root/fidfh/secrets/$FIDFH_ENV/cloudflare.env sur l'hôte, puis relancer role.sh proxy $FIDFH_ENV"
+
+# --- Certificat du joker ------------------------------------------------------
+mkdir -p conf
+if [ -n "${CF_API_TOKEN:-}" ]; then
+	env_set CF_API_TOKEN "$CF_API_TOKEN"
+	env_set TLS_MODE dns-01
+	{
+		echo "# Certificat joker *.fidfh.org, demande DNS-01 auprès de Cloudflare."
+		echo "tls {"
+		echo "	dns cloudflare {env.CF_API_TOKEN}"
+		echo "}"
+	} > conf/tls.caddy
+	echo "  certificat : DNS-01 Cloudflare (reconnu de tous)"
+else
+	env_set CF_API_TOKEN ""
+	env_set TLS_MODE interne
+	{
+		echo "# Sans jeton Cloudflare : autorité locale de Caddy. Ses certificats ne"
+		echo "# sont reconnus que des clients qui ont sa racine (ca-root.crt)."
+		echo "tls internal"
+	} > conf/tls.caddy
+	echo "  certificat : autorité locale (jeton Cloudflare absent)"
 fi
-env_set CF_API_TOKEN "$CF_API_TOKEN"
 unset CF_API_TOKEN
+chmod 600 .env
 echo "  .env prêt"
 
-etape "Démarrage de Caddy et demande du certificat joker *.fidfh.org (DNS-01)"
+etape "Démarrage de Caddy et émission du certificat joker"
 docker compose pull --quiet 2>/dev/null || docker compose pull
 compose_up
 wait_healthy 180 || { docker compose logs --tail 40 >&2; die "Caddy ne devient pas sain"; }
-n=0
-until docker compose logs --no-color caddy 2>/dev/null | /usr/bin/grep -q 'certificate obtained successfully'; do
-	n=$((n + 1))
-	if [ "$n" -ge 36 ]; then
-		docker compose logs --no-color --tail 30 caddy >&2
-		die "le certificat joker n'a pas été obtenu en 3 min (jeton Cloudflare, zone, ou DNS-01)"
-	fi
-	sleep 5
-done
-echo "  certificat joker obtenu"
+if [ "$(env_get TLS_MODE)" = dns-01 ]; then
+	n=0
+	until docker compose logs --no-color caddy 2>/dev/null | /usr/bin/grep -q 'certificate obtained successfully'; do
+		n=$((n + 1))
+		if [ "$n" -ge 36 ]; then
+			docker compose logs --no-color --tail 30 caddy >&2
+			die "le certificat joker n'a pas été obtenu en 3 min (jeton Cloudflare, zone, ou DNS-01)"
+		fi
+		sleep 5
+	done
+	echo "  certificat joker obtenu (DNS-01)"
+	[ -f /opt/fidfh/common/ca-root.crt ] && rm -f /opt/fidfh/common/ca-root.crt
+else
+	# Racine de l'autorité locale : exportée pour les contrôles (et pour toute
+	# machine qui doit s'en servir).
+	n=0
+	until docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt conf/root.crt >/dev/null 2>&1; do
+		n=$((n + 1))
+		[ "$n" -lt 24 ] || die "racine de l'autorité locale de Caddy introuvable"
+		sleep 5
+	done
+	cp conf/root.crt /opt/fidfh/common/ca-root.crt
+	export FIDFH_CACERT=/opt/fidfh/common/ca-root.crt
+	echo "  certificat joker émis par l'autorité locale ; racine exportée (/opt/fidfh/common/ca-root.crt)"
+fi
 
 etape "Contrôles"
-requete "http://127.0.0.1:80/" -o /dev/null -w '%{http_code}\n' 2>/dev/null | /usr/bin/grep -qx '308\|301\|302' &&
-	ok "HTTP renvoyé vers HTTPS (port 80)" || ko "pas de redirection HTTP → HTTPS sur le port 80"
-code=$(requete "https://$(fidfh_fqdn id)/realms/fidfh-public/.well-known/openid-configuration" -o /dev/null -w '%{http_code}' --resolve "$(fidfh_fqdn id):443:127.0.0.1" 2>/dev/null)
-[ -n "$code" ] && [ "$code" != 000 ] && ok "TLS du joker servi pour $(fidfh_fqdn id) (code $code)" || ko "pas de réponse TLS pour $(fidfh_fqdn id)"
+code=$(requete "http://127.0.0.1/" -o /dev/null -w '%{http_code}')
+case "$code" in
+	301 | 302 | 307 | 308) ok "HTTP renvoyé vers HTTPS (code $code)" ;;
+	*) ko "pas de redirection HTTP → HTTPS (code $code)" ;;
+esac
+for paire in "id:keycloak" "extranet:drupal" "formations:frappe" "visio:frappe" "sfu:sfu" "vpn:vpn"; do
+	nom=$(fidfh_fqdn "${paire%%:*}")
+	code=$(requete "https://$nom/" -o /dev/null -w '%{http_code}' --resolve "$nom:443:127.0.0.1")
+	[ "$code" != 000 ] && ok "$nom : TLS servi (code $code)" || ko "$nom : pas de réponse TLS"
+done
 fidfh_resume
-echo "== Proxy de la DMZ installé : $(for app in id extranet formations chat visio vpn; do printf '%s ' "$(fidfh_fqdn "$app")"; done)"
+echo "== Proxy de la DMZ installé ($(env_get TLS_MODE)) : $(for app in id extranet formations chat visio sfu vpn; do printf '%s ' "$(fidfh_fqdn "$app")"; done)"

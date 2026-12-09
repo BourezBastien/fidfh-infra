@@ -1,0 +1,58 @@
+[
+  {
+    "type": "A",
+    "name": "test-id.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": true,
+    "ttl": 1,
+    "comment": "TEST Keycloak Public (VM 102), via le proxy de la DMZ"
+  },
+  {
+    "type": "A",
+    "name": "test-extranet.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": true,
+    "ttl": 1,
+    "comment": "TEST extranet Open Intranet (VM 104), via le proxy de la DMZ"
+  },
+  {
+    "type": "A",
+    "name": "test-formations.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": true,
+    "ttl": 1,
+    "comment": "TEST formations LMS Frappe (VM 103), via le proxy de la DMZ"
+  },
+  {
+    "type": "A",
+    "name": "test-chat.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": true,
+    "ttl": 1,
+    "comment": "TEST chat Raven (VM 103), via le proxy de la DMZ"
+  },
+  {
+    "type": "A",
+    "name": "test-visio.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": true,
+    "ttl": 1,
+    "comment": "TEST visio Suite Meet (VM 103), via le proxy de la DMZ"
+  },
+  {
+    "type": "A",
+    "name": "test-sfu.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": false,
+    "ttl": 1,
+    "comment": "TEST SFU de la visio (VM 105) ; sans proxy : WebSocket et UDP 40000-40003"
+  },
+  {
+    "type": "A",
+    "name": "test-vpn.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": false,
+    "ttl": 1,
+    "comment": "TEST NetBird + Keycloak Interne (VM 201) ; sans proxy : gRPC et UDP"
+  }
+]

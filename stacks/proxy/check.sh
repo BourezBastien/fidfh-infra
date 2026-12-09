@@ -5,6 +5,12 @@
 
 . /opt/fidfh/common/lib.sh
 
+# Autorité locale : les contrôles présentent sa racine (aucune vérification
+# désactivée : sans elle, un « OK » ne prouverait rien).
+if [ "$(env_get TLS_MODE)" = interne ]; then
+	export FIDFH_CACERT=/opt/fidfh/common/ca-root.crt
+fi
+
 etat=$(compose_ps | python3 -c '
 import json, sys
 bruts = sys.stdin.read().strip()

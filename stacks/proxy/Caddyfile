@@ -1,10 +1,11 @@
 # Proxy de la DMZ — inverseur de proxy de tous les noms publics.
 #
-# Un seul bloc, un certificat joker (*.fidfh.org) demandé par DNS-01 auprès de
-# Cloudflare : il vaut pour les noms proxifiés par Cloudflare comme pour les
-# autres, et pour les noms de test comme pour ceux de production. Les noms,
-# adresses en amont et plages viennent de .env (modèle : .env.example), écrit
-# par install.sh.
+# Un seul bloc, un certificat joker (*.fidfh.org) pour tous les noms, de test
+# comme de production. Le certificat vient du fichier
+# conf/tls.caddy, écrit par install.sh : DNS-01 auprès de Cloudflare quand le
+# jeton de la zone est présent (certificat reconnu de tous), sinon l'autorité
+# locale de Caddy (certificats reconnus seulement avec sa racine). Les noms,
+# adresses en amont et plages viennent de .env (modèle : .env.example).
 #
 # Adresses des visiteurs. Caddy les calcule une seule fois, pour tous : il ne
 # croit CF-Connecting-IP et X-Forwarded-For que venant d'un proxy déclaré
@@ -25,9 +26,7 @@
 }
 
 *.fidfh.org {
-	tls {
-		dns cloudflare {env.CF_API_TOKEN}
-	}
+	import /etc/caddy/conf/tls.caddy
 
 	# Hors Cloudflare et hors réseaux internes : refusé. Les piles rappellent
 	# leur émetteur SSO par son nom public (depuis la DMZ), d'où les réseaux
@@ -87,11 +86,18 @@
 
 	# --- VPN (NetBird, Keycloak Interne) ---------------------------------------
 	# Nom à enregistrement DNS direct : joignable de partout, sans passer par
-	# Cloudflare. Tout le nom va à l'inverseur de la VM VPN, en HTTP/2 en clair
-	# (NetBird parle gRPC de bout en bout) ; lui seul répartit les chemins.
+	# Cloudflare. Tout le nom va à l'inverseur de la VM VPN, qui répartit les
+	# chemins. Seul le gRPC part en HTTP/2 en clair (reconnu par son type de
+	# contenu, modèle de la doc NetBird « reverse proxy ») ; le reste, WebSockets
+	# compris, part en HTTP/1.1 simple.
 	@vpn host {$FQDN_VPN}
 	handle @vpn {
-		reverse_proxy h2c://{$VPN_UPSTREAM} {
+		@grpc header Content-Type application/grpc*
+		reverse_proxy @grpc h2c://{$VPN_UPSTREAM} {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
+		reverse_proxy http://{$VPN_UPSTREAM} {
 			header_up X-Forwarded-For {client_ip}
 			header_up X-Forwarded-Proto https
 		}
