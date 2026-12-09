@@ -92,7 +92,11 @@ if [ -n "${FIDFH_NET1:-}" ]; then
 	# carte virtio de Proxmox est ens18.
 	NET1_ARGS="netcfg/choose_interface=ens18"
 else
-	NET1_GW=$GATEWAY
+	NET1_IP=""
+	NET1_GW=""
+	# Deux cartes : l'installateur demande laquelle configurer. Répondu sur la
+	# ligne de noyau (le préseed arrive après, par le réseau) : la première
+	# carte virtio de Proxmox est ens18.
 	NET1_ARGS=""
 fi
 
@@ -103,6 +107,7 @@ SECRETS="$SECRETS_DIR/$NAME.txt"
 KEYS_PUB="$FIDFH_DIR/vm-keys.pub"
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 GATEWAY="${IP%.*}.1"
+[ -n "$NET1_GW" ] || NET1_GW=$GATEWAY
 TANG_URL="http://$GATEWAY:80"
 # Un port de service par VM : plusieurs créations peuvent tourner en même
 # temps, chacune avec son préseed et son serveur dédié.
