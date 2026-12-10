@@ -34,7 +34,11 @@
 	# ACCES_DIRECT_CIDRS est vide, sauf dans l'environnement de test tant que
 	# le jeton Cloudflare manque (install.sh l'écrit alors : les noms n'y
 	# passent pas par Cloudflare, et seraient sans cela injoignables).
-	@hors_cloudflare not client_ip {$CLOUDFLARE_RANGES} {$RESEAUX_INTERNES} {$ACCES_DIRECT_CIDRS}
+	# C'est l'adresse du correspondant direct qui est comparée aux plages de
+	# Cloudflare (remote_ip), pas celle du visiteur : celle-ci arrive par
+	# CF-Connecting-IP, hors de ces plages par définition — avec « client_ip »,
+	# tout visiteur venant de Cloudflare était refusé (vu au rodage).
+	@hors_cloudflare not remote_ip {$CLOUDFLARE_RANGES} {$RESEAUX_INTERNES} {$ACCES_DIRECT_CIDRS}
 
 	# --- Keycloak Public ------------------------------------------------------
 	# Keycloak lit X-Forwarded-For et n'en croit que la dernière adresse qui ne
