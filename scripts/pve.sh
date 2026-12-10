@@ -63,7 +63,7 @@ section_sysctl() {
 	etape "Réglages noyau (/etc/sysctl.d/60-fidfh.conf)"
 	cat > /etc/sysctl.d/60-fidfh.conf <<'CONF'
 # FIDFH : durcissement réseau et swap discret (l'hôte garde son swap de 94 Go,
-# les VM n'en ont pas).
+# peu utilisé ; celui des VM est petit et dans leur volume chiffré).
 net.ipv4.conf.all.rp_filter = 1
 net.ipv4.conf.default.rp_filter = 1
 net.ipv4.conf.all.accept_redirects = 0
