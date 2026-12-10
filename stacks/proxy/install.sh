@@ -84,7 +84,11 @@ if [ "$(env_get TLS_MODE)" = dns-01 ]; then
 		sleep 5
 	done
 	echo "  certificat joker obtenu (DNS-01)"
-	[ -f /opt/fidfh/common/ca-root.crt ] && rm -f /opt/fidfh/common/ca-root.crt
+	# Plus d'autorité locale : le fichier de confiance de la VM redevient le
+	# magasin du système, écrit sur place — un conteneur qui le monte garde le
+	# même fichier — et role.sh y apportera ensuite le faisceau. (Le retirer
+	# laissait les outils de la VM sur un fichier absent : curl sortait en 77.)
+	cat /etc/ssl/certs/ca-certificates.crt >/opt/fidfh/common/ca-root.crt
 else
 	# Racine de l'autorité locale : exportée pour les contrôles (et pour toute
 	# machine qui doit s'en servir).

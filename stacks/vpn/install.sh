@@ -286,6 +286,11 @@ if [ "$(env_get TLS_MODE)" = interne ]; then
 	mkdir -p /opt/fidfh/common
 	cp conf/root.crt /opt/fidfh/common/ca-root.crt
 	echo "  racine de l'autorité locale exportée (/opt/fidfh/common/ca-root.crt)"
+else
+	# Certificats réels : aucune racine locale. Le fichier de confiance de la
+	# VM redevient le magasin du système, écrit sur place (le conteneur
+	# « management » le monte) ; role.sh y apportera ensuite le faisceau.
+	cat /etc/ssl/certs/ca-certificates.crt >/opt/fidfh/common/ca-root.crt
 fi
 
 etape "Secrets partagés"

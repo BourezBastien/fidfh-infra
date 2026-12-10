@@ -166,9 +166,18 @@ fi
 # un secret tronqué dans une VM, sans autre signe qu'un TLS ou un SSO refusé).
 relever_racine() {
 	case "$ROLE" in
-	proxy | vpn) vm_ssh "test -s /opt/fidfh/common/ca-root.crt" || return 0 ;;
+	proxy | vpn) ;;
 	*) return 0 ;;
 	esac
+	mkdir -p "$SECRETS_DIR"; chmod 700 "$SECRETS_DIR"
+	# Seule une pile à autorité locale a une racine à relever : son fragment
+	# conf/tls.caddy vaut alors « tls internal » (install.sh). Avec de vrais
+	# certificats, la racine relevée à un passage précédent n'a plus cours — et
+	# le fichier de la VM est alors le faisceau apporté ici, pas une racine.
+	if ! vm_ssh "grep -qx 'tls internal' /opt/fidfh/$STACK/conf/tls.caddy"; then
+		rm -f "$SECRETS_DIR/ca-root-$ROLE.crt"
+		return 0
+	fi
 	mkdir -p "$SECRETS_DIR"; chmod 700 "$SECRETS_DIR"
 	vm_ssh "cat /opt/fidfh/common/ca-root.crt" > "$SECRETS_DIR/ca-root-$ROLE.crt.nouveau"
 	mv -f "$SECRETS_DIR/ca-root-$ROLE.crt.nouveau" "$SECRETS_DIR/ca-root-$ROLE.crt"
