@@ -65,6 +65,25 @@ env_set GRAFANA_URL "https://$(fidfh_fqdn monitoring)"
 env_set GRAFANA_ADMIN_USER admin
 env_secret GRAFANA_ADMIN_PASSWORD
 ok "adresses et noms écrits ; mot de passe de l'administrateur Grafana présent"
+# Récepteurs des alertes. En test, un puits local reçoit tout (service « puits »
+# de compose.test.yaml : courriel sans chiffrement sur 2525, webhook sur 8088) :
+# la batterie lit ses compteurs (tests M4 et M5). En production, les vrais
+# récepteurs — boîte d'envoi, webhook Discord — sont saisis à la main dans .env
+# (.env.example), et la pile n'a pas ce service.
+if [ "$FIDFH_ENV" = test ]; then
+	env_set COMPOSE_FILE "compose.yaml:compose.test.yaml"
+	env_set SMTP_HOST puits
+	env_set SMTP_PORT 2525
+	env_set SMTP_USERNAME ""
+	env_set SMTP_PASSWORD ""
+	env_set SMTP_FROM "alertes@$(fidfh_fqdn monitoring)"
+	env_set SMTP_TO "equipe@$(fidfh_fqdn monitoring)"
+	env_set SMTP_REQUIRE_TLS false
+	env_set DISCORD_WEBHOOK_URL "http://puits:8088/discord"
+	ok "récepteurs de test : le puits de la pile (courriel sur 2525, webhook sur 8088)"
+else
+	env_set COMPOSE_FILE compose.yaml
+fi
 
 # --- 3. Cibles de Prometheus ------------------------------------------------------
 etape "monitoring — cibles de Prometheus (un fichier par VM)"
@@ -98,22 +117,25 @@ etape "monitoring — rendu des modèles"
 python3 -I render.py
 ok "grafana/grafana.env, alertmanager/alertmanager.yml et secrets/alertmanager/ écrits"
 
-# Notifications : sans e-mail ni webhook, Alertmanager tourne mais n'envoie rien.
-absents=""
-for variable in SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD SMTP_FROM SMTP_TO; do
-	[ -n "$(env_get "$variable")" ] || absents="$absents $variable"
-done
-if [ -n "$absents" ]; then
-	echo "  AVERTISSEMENT : aucun e-mail d'alerte — paramètres SMTP vides dans .env :$absents" >&2
-fi
-if [ -z "$(env_get DISCORD_WEBHOOK_URL)" ]; then
-	echo "  AVERTISSEMENT : aucune notification Discord — DISCORD_WEBHOOK_URL est vide dans .env" >&2
-fi
-if [ -n "$absents" ] && [ -z "$(env_get DISCORD_WEBHOOK_URL)" ]; then
-	echo "  AVERTISSEMENT : les alertes partent dans le vide. La pile démarre quand même." >&2
-	echo "    Pour les recevoir : renseigner ces valeurs dans $(pwd)/.env (SMTP_PASSWORD et" >&2
-	echo "    DISCORD_WEBHOOK_URL sont secrets : les saisir sur la VM, jamais dans le dépôt)," >&2
-	echo "    puis relancer : scripts/role.sh monitoring <environnement>" >&2
+# Notifications, en production : sans e-mail ni webhook, Alertmanager tourne
+# mais n'envoie rien.
+if [ "$FIDFH_ENV" != test ]; then
+	absents=""
+	for variable in SMTP_HOST SMTP_PORT SMTP_FROM SMTP_TO; do
+		[ -n "$(env_get "$variable")" ] || absents="$absents $variable"
+	done
+	if [ -n "$absents" ]; then
+		echo "  AVERTISSEMENT : aucun e-mail d'alerte — paramètres SMTP vides dans .env :$absents" >&2
+	fi
+	if [ -z "$(env_get DISCORD_WEBHOOK_URL)" ]; then
+		echo "  AVERTISSEMENT : aucune notification Discord — DISCORD_WEBHOOK_URL est vide dans .env" >&2
+	fi
+	if [ -n "$absents" ] && [ -z "$(env_get DISCORD_WEBHOOK_URL)" ]; then
+		echo "  AVERTISSEMENT : les alertes partent dans le vide. La pile démarre quand même." >&2
+		echo "    Pour les recevoir : renseigner ces valeurs dans $(pwd)/.env (SMTP_PASSWORD et" >&2
+		echo "    DISCORD_WEBHOOK_URL sont secrets : les saisir sur la VM, jamais dans le dépôt)," >&2
+		echo "    puis relancer : scripts/role.sh monitoring <environnement>" >&2
+	fi
 fi
 
 # --- 5. Démarrage ----------------------------------------------------------------
@@ -138,6 +160,39 @@ for service in "Prometheus:9090:/-/ready" "Alertmanager:9093:/-/ready" "Grafana:
 		ko "$nom ne répond pas sur $IP:$port (code $code)"
 	fi
 done
+# En test, envoi réel : une alerte d'essai, remise à Alertmanager, doit arriver
+# au puits par les deux voies (30 s d'attente de groupe, plus l'envoi). Les
+# comptes sont lus avant et après : une livraison d'un passage précédent ne
+# suffit pas.
+if [ "$FIDFH_ENV" = test ]; then
+	code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+		--data "[{\"labels\":{\"alertname\":\"EssaiEnvoi\",\"vm\":\"monitoring\",\"essai\":\"puits\"},\"annotations\":{\"summary\":\"Contrôle d envoi de la pile monitoring\"},\"startsAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"endsAt\":\"$(date -u -d '+3 min' +%Y-%m-%dT%H:%M:%SZ)\"}]" \
+		"http://$IP:9093/api/v2/alerts")
+	[ "$code" = 200 ] && ok "alerte d'essai remise à Alertmanager" || ko "Alertmanager n'accepte pas l'alerte d'essai (code $code)"
+	livres_puits() {
+		curl -s -m 5 --get --data-urlencode "alerte=EssaiEnvoi" http://127.0.0.1:8088/recus 2>/dev/null |
+			python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    print(d["mail"], d["discord"])
+except Exception:
+    print("0 0")'
+	}
+	read -r avant_mail avant_discord <<<"$(livres_puits)"
+	n=0
+	until read -r mail discord <<<"$(livres_puits)" && [ "${mail:-0}" -gt "${avant_mail:-0}" ] &&
+		[ "${discord:-0}" -gt "${avant_discord:-0}" ]; do
+		n=$((n + 1))
+		if [ "$n" -ge 20 ]; then
+			docker compose logs --tail 20 alertmanager >&2
+			ko "l'alerte d'essai n'arrive pas au puits (courriel et Discord : $avant_mail/$avant_discord → ${mail:-?}/${discord:-?})"
+			break
+		fi
+		sleep 5
+	done
+	[ "$n" -lt 20 ] && ok "l'alerte d'essai est arrivée au puits ($mail courriel(s), $discord notification(s) Discord)"
+fi
 
 fidfh_resume
 ok "pile monitoring installée — Grafana : https://$(fidfh_fqdn monitoring) (par l'inverseur du VPN)"

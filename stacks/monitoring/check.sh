@@ -66,6 +66,19 @@ for service in prometheus alertmanager grafana; do
 		ko "$service : « ${etat:-absent} » (attendu : running healthy)"
 	fi
 done
+# Le puits de réception n'existe qu'en test (compose.test.yaml).
+etat=$(printf '%s\n' "$etats" | awk '$1 == "puits" { print $2, $3; exit }')
+if [ "$FIDFH_ENV" = test ]; then
+	if [ "$etat" = "running healthy" ]; then
+		ok "puits : en marche, en bonne santé (récepteurs de test)"
+	else
+		ko "puits : « ${etat:-absent} » (attendu : running healthy)"
+	fi
+elif [ -n "$etat" ]; then
+	ko "puits de test présent hors environnement de test (COMPOSE_FILE)"
+else
+	ok "aucun puits de test : les alertes partent aux récepteurs du .env"
+fi
 
 # --- 2. Services ------------------------------------------------------------------
 etape "monitoring — services (adresse publiée de la VM)"
@@ -202,6 +215,17 @@ if [ "${destination#"$AUTH_KEYCLOAK"}" != "$destination" ]; then
 	ok "une requête anonyme part vers Keycloak Interne ($AUTH_KEYCLOAK)"
 else
 	ko "la connexion OAuth ne part pas vers Keycloak Interne (destination : « ${destination:-aucune} »)"
+fi
+
+# --- 6. Puits de réception (environnement de test) --------------------------------
+if [ "$FIDFH_ENV" = test ]; then
+	etape "monitoring — puits de réception des alertes (test)"
+	# Compteurs joignables depuis la VM seulement : le port 8088 est publié sur
+	# sa boucle locale, pas sur son adresse (aucune autre machine ne le joint).
+	code=$(code_http "http://127.0.0.1:8088/recus?alerte=essai")
+	[ "$code" = 200 ] && ok "compteurs du puits lus depuis la VM (127.0.0.1:8088)" || ko "puits injoignable depuis la VM (code $code)"
+	code=$(code_http "http://$IP:8088/recus?alerte=essai")
+	[ "$code" = 000 ] && ok "le puits n'est pas joint depuis l'adresse de la VM ($IP:8088)" || ko "le puits est joint depuis l'adresse de la VM ($IP:8088 → $code)"
 fi
 
 fidfh_resume

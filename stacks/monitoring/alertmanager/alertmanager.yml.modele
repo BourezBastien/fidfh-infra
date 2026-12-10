@@ -3,14 +3,16 @@
 # alertmanager.yml.modele est le modèle : install.sh le rend (render.py) en
 # alertmanager/alertmanager.yml, d'après le .env, et ne recopie jamais un
 # secret. Le fichier rendu porte le même en-tête : c'est le modèle, ou le .env,
-# qu'il faut modifier, puis relancer install.sh. Deux marques :
-#   @@CLE@@          remplacé par la valeur, entre guillemets ;
+# qu'il faut modifier, puis relancer install.sh. Trois marques :
+#   @@CLE@@                remplacé par la valeur, entre guillemets ;
+#   @@BRUT CLE@@           remplacé par la valeur, telle quelle ;
 #   @@SI CLE@@ … @@FIN@@   bloc gardé seulement si CLE est vrai (non vide).
 #
-# CLE vaut SMTP si les six paramètres SMTP sont remplis, DISCORD si l'adresse
-# du webhook l'est. Quand aucun ne l'est, le récepteur « supervision » n'a
-# aucune intégration : Alertmanager démarre, groupe les alertes, et n'envoie
-# rien (install.sh le signale).
+# CLE vaut SMTP si l'hôte, le port, l'expéditeur et le destinataire du courriel
+# sont remplis, SMTP_AUTH si un nom d'utilisateur l'est aussi, DISCORD si
+# l'adresse du webhook l'est. Quand ni SMTP ni DISCORD n'est vrai, le récepteur
+# « supervision » n'a aucune intégration : Alertmanager démarre, groupe les
+# alertes, et n'envoie rien (install.sh le signale).
 #
 # Les deux secrets (mot de passe SMTP, adresse du webhook) sont des fichiers à
 # part dans secrets/alertmanager/, montés dans le conteneur sous
@@ -44,11 +46,15 @@ receivers:
       - to: @@SMTP_TO@@
         from: @@SMTP_FROM@@
         smarthost: @@SMTP_SMARTHOST@@
+@@SI SMTP_AUTH@@
         auth_username: @@SMTP_USERNAME@@
         auth_password_file: /run/secrets/alertmanager/smtp_password
-        # Chiffrement obligatoire : TLS implicite sur le port 465 (réglage
-        # o2switch), STARTTLS ailleurs — détection d'après le port.
-        require_tls: true
+@@FIN@@
+        # Chiffrement exigé d'un vrai serveur : TLS implicite sur le port 465
+        # (réglage o2switch), STARTTLS ailleurs — détection d'après le port.
+        # Faux seulement devant le puits de l'environnement de test, qui ne
+        # parle pas de chiffrement (SMTP_REQUIRE_TLS, écrit par install.sh).
+        require_tls: @@BRUT REQUIRE_TLS@@
         send_resolved: true
 @@FIN@@
 @@SI DISCORD@@

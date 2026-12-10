@@ -22,6 +22,13 @@ Sorties — écrites par renommage, ce qu'un montage de dossier suit, et jamais 
 L'image prom/alertmanager tourne sous « nobody » (uid 65534) : les fichiers de
 secrets lui appartiennent, sans quoi elle ne pourrait pas les lire.
 
+Le courriel est configuré dès que l'hôte, le port, l'expéditeur et le
+destinataire sont remplis ; l'authentification ne l'est que si un nom d'utilisateur
+est écrit. « SMTP_REQUIRE_TLS » à faux (false, 0, non) sert le puits de
+l'environnement de test, qui ne parle pas de chiffrement : tout serveur réel
+exige le chiffrement (TLS implicite sur le port 465, STARTTLS ailleurs), et la
+valeur reste « true » par défaut.
+
 Bibliothèque standard seulement. Aucun secret n'est affiché.
 """
 
@@ -35,7 +42,7 @@ MODELE = "alertmanager/alertmanager.yml.modele"
 CONFIG_ALERTMANAGER = "alertmanager/alertmanager.yml"
 ENV_GRAFANA = "grafana/grafana.env"
 SECRETS_ALERTMANAGER = "secrets/alertmanager"
-PARAMETRES_SMTP = ("SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_TO")
+PARAMETRES_SMTP = ("SMTP_HOST", "SMTP_PORT", "SMTP_FROM", "SMTP_TO")
 
 
 def die(message):
@@ -85,8 +92,9 @@ def rendre(modele, valeurs):
     """Remplace les marques du modèle.
 
     « @@CLE@@ » devient la valeur, entre guillemets : une chaîne JSON, que YAML
-    accepte telle quelle, donc sans souci de caractères spéciaux. Le bloc
-    « @@SI CLE@@ … @@FIN@@ » n'est gardé que si CLE est vrai (non vide).
+    accepte telle quelle, donc sans souci de caractères spéciaux. « @@BRUT CLE@@ »
+    l'écrit telle quelle (un booléen YAML). Le bloc « @@SI CLE@@ … @@FIN@@ »
+    n'est gardé que si CLE est vrai (non vide).
 
     Une ligne de commentaire (« # ») passe telle quelle : elle n'est ni une
     marque, ni à remplacer, ce qui laisse l'en-tête du modèle documenter la syntaxe.
@@ -94,11 +102,16 @@ def rendre(modele, valeurs):
     sortie = []
     gardes = []
 
-    def remplacer(correspondance):
-        cle = correspondance.group(1)
+    def chercher(cle):
         if cle not in valeurs:
             die(f"« {cle} » manque au rendu de {MODELE}")
-        return json.dumps(valeurs[cle])
+        return valeurs[cle]
+
+    def remplacer(correspondance):
+        return json.dumps(chercher(correspondance.group(1)))
+
+    def remplacer_brut(correspondance):
+        return str(chercher(correspondance.group(1)))
 
     for ligne in modele.splitlines(keepends=True):
         marque = ligne.strip()
@@ -115,10 +128,16 @@ def rendre(modele, valeurs):
             gardes.pop()
             continue
         if all(gardes):
+            ligne = re.sub(r"@@BRUT ([A-Z0-9_]+)@@", remplacer_brut, ligne)
             sortie.append(re.sub(r"@@([A-Z0-9_]+)@@", remplacer, ligne))
     if gardes:
         die(f"bloc « @@SI @@ » non fermé dans {MODELE}")
     return "".join(sortie)
+
+
+def vrai(env, cle):
+    """La variable vaut-elle vrai ? Faux pour « false », « 0 », « non », « no », « off »."""
+    return env.get(cle, "").strip().lower() not in ("false", "0", "non", "no", "off")
 
 
 def main():
@@ -163,11 +182,13 @@ def main():
         die("SMTP_PORT doit être un numéro de port")
     valeurs = {
         "SMTP": all(env.get(cle, "") for cle in PARAMETRES_SMTP),
+        "SMTP_AUTH": bool(env.get("SMTP_USERNAME", "")),
         "DISCORD": bool(env.get("DISCORD_WEBHOOK_URL", "")),
         "SMTP_SMARTHOST": f"{env.get('SMTP_HOST', '')}:{port}",
         "SMTP_USERNAME": env.get("SMTP_USERNAME", ""),
         "SMTP_FROM": env.get("SMTP_FROM", ""),
         "SMTP_TO": env.get("SMTP_TO", ""),
+        "REQUIRE_TLS": "true" if vrai(env, "SMTP_REQUIRE_TLS") else "false",
     }
     with open(MODELE, encoding="utf-8") as fichier:
         ecrire(CONFIG_ALERTMANAGER, rendre(fichier.read(), valeurs), 0o644)

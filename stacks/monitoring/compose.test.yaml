@@ -1,0 +1,45 @@
+# Supervision FIDFH — puits de réception de l'environnement de test.
+#
+# Ajouté à la pile en test seulement (COMPOSE_FILE, écrit par install.sh) : un
+# serveur HTTP et un serveur SMTP minimaux (puits/puits.py, bibliothèque
+# standard de Python) qui gardent ce qu'Alertmanager leur envoie. La batterie
+# (tests M4 et M5) lit les compteurs depuis la VM :
+#
+#     GET  http://127.0.0.1:8088/recus?alerte=<nom>    {"mail": N, "discord": N}
+#
+# En production ce service n'existe pas : les alertes partent au SMTP d'o2switch
+# et au webhook Discord (.env). Le port 8088 est publié sur la boucle locale de
+# la VM seulement : aucune autre machine ne le joint, et le pare-feu n'a rien à
+# laisser passer. Le SMTP (2525) n'est publié nulle part : Alertmanager le joint
+# dans le réseau de la pile, par le nom « puits ».
+#
+#   docker compose -f compose.yaml -f compose.test.yaml up -d puits
+#   docker compose logs --tail 20 puits
+
+x-durci: &durci
+  # Même ancre que compose.yaml (les ancres sont propres à chaque fichier) :
+  # aucun conteneur ne gagne de privilège nouveau.
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  puits:
+    <<: *durci
+    # Image officielle Python, sans système de construction. Le script est
+    # monté en lecture seule et lancé en mode isolé (« -I »).
+    image: python:3.13-alpine
+    restart: unless-stopped
+    command: ["python3", "-I", "/puits/puits.py"]
+    volumes:
+      - ./puits/puits.py:/puits/puits.py:ro
+    ports:
+      - "127.0.0.1:8088:8088"
+    read_only: true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python3", "-I", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/recus?alerte=test', timeout=3)"]
+      start_period: 5s
+      interval: 30s
+      timeout: 5s
+      retries: 3
