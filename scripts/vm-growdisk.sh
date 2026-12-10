@@ -20,7 +20,10 @@
 #
 # Rien à réduire : un disque plus petit dans la table ne change pas la VM.
 # Idempotent : sans place à gagner, chaque étape ne fait rien. La table avant
-# modification est gardée dans /var/log/fidfh/table-disque-avant.txt.
+# modification est gardée quand la place y suffit
+# (/var/log/fidfh/table-disque-avant.txt). Elle manque souvent : un disque plein
+# est la raison la plus fréquente d'un agrandissement, et rien ne doit alors
+# manquer de place (vu au rodage : « mkdir » refusé, agrandissement arrêté).
 
 set -euo pipefail
 
@@ -90,8 +93,9 @@ read -r etendue etendue_debut etendue_taille <<< "$(sfdisk -d "$disque" | awk -F
 		if ((ty == "f" || ty == "5" || ty == "85") && st <= d && st + sz >= f) print $1, st, sz
 	}')"
 
-mkdir -p /var/log/fidfh
-sfdisk -d "$disque" > /var/log/fidfh/table-disque-avant.txt
+if mkdir -p /var/log/fidfh 2>/dev/null; then
+	sfdisk -d "$disque" > /var/log/fidfh/table-disque-avant.txt 2>/dev/null || true
+fi
 
 # --- 1. La partition -----------------------------------------------------------
 # Sur le disque : la partition étendue d'abord (la logique doit tenir dedans),
@@ -149,7 +153,18 @@ else
 fi
 
 # --- 3. LVM et le système de fichiers ------------------------------------------
-pvresize "$map" >/dev/null
+# LVM archive ses métadonnées dans /etc/lvm, sur le système de fichiers même
+# qu'il s'agit d'agrandir : sur un disque plein, il lui faut d'abord quelques
+# centaines de kilo-octets, sans quoi il renonce (vu au rodage). Deux caches
+# se vident sans risque : les paquets téléchargés par APT et les vieux journaux
+# (il en reste 16 Mio).
+libre=$(df --output=avail -B1 / | tail -n 1 | tr -d ' ')
+if [ "${libre:-0}" -lt 65536 ]; then
+	apt-get clean >/dev/null 2>&1 || true
+	journalctl --vacuum-size=16M >/dev/null 2>&1 || true
+fi
+pvresize "$map" >/dev/null ||
+	die "pvresize a échoué sur $map : libérer un peu de place sur la racine (journaux, images), puis relancer"
 libre=$(vgs --noheadings -o vg_free --units b --nosuffix "$vg" | tr -d ' \t')
 if [ "${libre:-0}" -gt 0 ]; then
 	lvextend -r -l +100%FREE "$lv" >/dev/null

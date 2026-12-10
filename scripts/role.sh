@@ -113,10 +113,21 @@ echo "  VM joignable : SSH par clé, sudo sans mot de passe"
 # la VM — la partition chiffrée, le volume physique et le système de fichiers
 # (scripts/vm-growdisk.sh). Une taille plus petite dans la table ne change rien :
 # un disque ne rapetisse pas.
-if [ -n "${actuel:-}" ] && [ "$DISK" -gt "$actuel" ]; then
-	etape "Disque : ${actuel} Gio → ${DISK} Gio (agrandissement sur place, VM en marche)"
-	qm resize "$VMID" scsi0 "+$((DISK - actuel))G" >/dev/null
-	vm_ssh "bash -s" <"$REPO_DIR/scripts/vm-growdisk.sh"
+if [ -n "${actuel:-}" ]; then
+	if [ "$DISK" -gt "$actuel" ]; then
+		etape "Disque : ${actuel} Gio → ${DISK} Gio (agrandissement sur place, VM en marche)"
+		qm resize "$VMID" scsi0 "+$((DISK - actuel))G" >/dev/null
+	fi
+	# Dans la VM, à chaque passage : le script est idempotent et, sans place à
+	# gagner, ne change rien. Il termine aussi un agrandissement que Proxmox a
+	# déjà fait et que la VM n'a pas reçu (vu au rodage : disque virtuel agrandi,
+	# volume logique resté petit, plus de place dès le retrait des images).
+	sortie=$(vm_ssh "bash -s" <"$REPO_DIR/scripts/vm-growdisk.sh") ||
+		die "agrandissement du disque refusé dans la VM (voir « ERREUR » ci-dessus)"
+	if /usr/bin/grep -q '  OK  ' <<<"$sortie"; then
+		etape "Disque : agrandi dans la VM"
+		echo "$sortie"
+	fi
 fi
 # Démarrage automatique : après un redémarrage ou un retour de courant de
 # l'hôte, chaque VM revient seule — son disque est déverrouillé par Clevis
