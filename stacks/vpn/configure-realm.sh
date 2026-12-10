@@ -196,9 +196,9 @@ ajouter_mapper groups oidc-group-membership-mapper "$MAPPER_GROUPES"
 # l'API d'administration de Keycloak (lecture, écriture des métadonnées) : il
 # lui faut les rôles « realm-management » ci-dessous. Et comme regler_client
 # coupe « fullScopeAllowed » (un jeton ne porte que ce qui lui est destiné), le
-# jeton de ce compte ne porterait aucun rôle d'un autre client : Keycloak
-# répondait 401 à « users/count » — vu au rodage. Le compte est remis à porter
-# tout ce qui lui est assigné.
+# jeton de ce compte ne porterait aucun rôle d'un autre client. Le compte est
+# remis à porter tout ce qui lui est assigné. (Keycloak 26.8.2 annonce cette
+# commutateur comme dépréciée : elle vaut encore.)
 regler_client netbird_backend true "$SSO_INTERNE_NETBIRD" "[]"
 kc update "clients/$CLIENT_UUID" -r "$KEYCLOAK_REALM" \
 	-s serviceAccountsEnabled=true -s fullScopeAllowed=true >/dev/null
@@ -209,6 +209,20 @@ for role in view-users query-users manage-users query-groups view-realm view-cli
 		--rolename "$role"
 done
 echo "  compte de service netbird_backend : rôles view-users, query-users, manage-users, query-groups, view-realm, view-clients"
+
+# Depuis Keycloak 26.8.2, l'API d'administration n'accepte qu'un jeton qui
+# porte la portée « kc-admin-api » (contrôle d'audience, notes de mise à
+# niveau) : sans elle, tout appel répond 401, quels que soient les rôles — vu
+# au rodage. La portée cliente intégrée du même nom devient une portée par
+# défaut de ce client (les jetons du compte de service la portent d'office).
+portee_admin=$(uuid_ou_vide client-scopes -r "$KEYCLOAK_REALM" -q name=kc-admin-api --fields id)
+[ -n "$portee_admin" ] || die "portée cliente « kc-admin-api » introuvable dans le realm $KEYCLOAK_REALM (Keycloak antérieur à 26.8.2 ?)"
+kc update "clients/$CLIENT_UUID/default-client-scopes/$portee_admin" -r "$KEYCLOAK_REALM" >/dev/null
+portees=$({ kc get "clients/$CLIENT_UUID/default-client-scopes" -r "$KEYCLOAK_REALM" --fields name || true; } |
+	/usr/bin/grep -oE '"name" : "[^"]*"' | cut -d'"' -f4 | paste -sd, - || true)
+[[ ",$portees," == *",kc-admin-api,"* ]] ||
+	die "portée « kc-admin-api » absente des portées par défaut de netbird_backend (portées lues : ${portees:-aucune})"
+echo "  client netbird_backend : portée kc-admin-api par défaut"
 
 # --- groupes -----------------------------------------------------------------
 
