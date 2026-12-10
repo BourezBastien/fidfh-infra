@@ -166,7 +166,7 @@ COPY conf/nginx-drupal.conf /etc/nginx/conf.d/fidfh-drupal.conf
 COPY conf/php-fidfh.ini /usr/local/etc/php/conf.d/fidfh.ini
 COPY conf/php-fpm-fidfh.conf /usr/local/etc/php-fpm.d/zzz-fidfh.conf
 COPY conf/settings.modele.php /usr/local/lib/fidfh/settings.modele.php
-COPY scripts/generer-settings.php scripts/etat-base.php scripts/check-oidc-api.php /usr/local/lib/fidfh/
+COPY scripts/generer-settings.php scripts/etat-base.php scripts/check-oidc-api.php scripts/check-trusted-host.php /usr/local/lib/fidfh/
 COPY --chmod=755 scripts/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 # Les dossiers des volumes, déjà au nom du service web (www-data, 33) : un
@@ -181,12 +181,13 @@ COPY --chmod=755 scripts/entrypoint.sh /usr/local/bin/entrypoint.sh
 #                        export de la configuration)
 # Le profil appelle « drush » par son nom pendant l'installation : un lien
 # depuis le PATH.
-# Les quatre derniers contrôles arrêtent la construction ici, et non au
+# Les cinq derniers contrôles arrêtent la construction ici, et non au
 # premier appel : faute de syntaxe d'un PHP du module, configuration nginx
 # refusée, API d'openid_connect dont le module dépend et qui aurait changé,
-# et drush qui répond par son point d'entrée PHP — celui de l'entrypoint.sh
+# drush qui répond par son point d'entrée PHP — celui de l'entrypoint.sh
 # (« vendor/bin/drush » est une procuration de shell : donnée à php, elle
-# s'imprime et rend 0 sans rien faire).
+# s'imprime et rend 0 sans rien faire) —, et motif d'hôte de confiance accepté
+# par la classe qui l'applique.
 RUN install -d -o 33 -g 33 -m 0775 /opt/drupal/web/sites/default/files \
         /opt/drupal/web/libraries \
     && install -d -o 33 -g 33 -m 0770 /opt/drupal/web/sites/private_files \
@@ -198,21 +199,9 @@ RUN install -d -o 33 -g 33 -m 0775 /opt/drupal/web/sites/default/files \
         | xargs -0 -r -n 1 php -l >/dev/null \
     && nginx -t \
     && php /usr/local/lib/fidfh/check-oidc-api.php \
+    && php /usr/local/lib/fidfh/check-trusted-host.php \
     && cd /opt/drupal \
-    && php -d memory_limit=512M vendor/drush/drush/drush.php --version >/dev/null \
-    && php -r '
-      // Le motif d hôte de confiance de generer-settings.php, éprouvé avec la
-      // classe qui l applique : un mauvais format refuse tout hôte, et le site
-      // entier répond 400 (vu au rodage).
-      require "/opt/drupal/vendor/autoload.php";
-      Symfony\Component\HttpFoundation\Request::setTrustedHosts(["^" . preg_quote("extranet.fidfh.org", "/") . "$"]);
-      $hote = Symfony\Component\HttpFoundation\Request::create("http://extranet.fidfh.org/fidfh-sante")->getHost();
-      if ($hote !== "extranet.fidfh.org") { fwrite(STDERR, "motif d hôte de confiance refusé par Request::getHost\n"); exit(1); }
-      try {
-        Symfony\Component\HttpFoundation\Request::create("http://autre.fidfh.org/")->getHost();
-        fwrite(STDERR, "un hôte hors du motif a été accepté\n"); exit(1);
-      } catch (Symfony\Component\HttpFoundation\Exception\SuspiciousOperationException $e) {}
-    '
+    && php -d memory_limit=512M vendor/drush/drush/drush.php --version >/dev/null
 
 WORKDIR /opt/drupal/web
 
