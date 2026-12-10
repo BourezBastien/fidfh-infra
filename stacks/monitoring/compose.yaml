@@ -32,8 +32,15 @@
 
 name: fidfh-monitoring
 
+x-durci: &durci
+  # Aucun conteneur ne gagne de privilège nouveau (binaire setuid, capacité de
+  # fichier) : no-new-privileges. Chaque service le reprend par « <<: *durci ».
+  security_opt:
+    - no-new-privileges:true
+
 services:
   prometheus:
+    <<: *durci
     # Ligne 3.13, « Long Term Support » chez Prometheus : correctifs seulement.
     # v3.13.7 (sortie du 2026-12-09, releases GitHub). Image de base busybox,
     # exécutée sous « nobody » : les fichiers montés doivent rester lisibles
@@ -64,6 +71,7 @@ services:
       retries: 3
 
   alertmanager:
+    <<: *durci
     # v0.35.1 (sortie du 2026-11-24, releases GitHub). Même image busybox,
     # même utilisateur « nobody » (uid 65534) : les fichiers de secrets lui
     # appartiennent (voir render.py).
@@ -90,6 +98,7 @@ services:
       retries: 3
 
   grafana:
+    <<: *durci
     # 13.3.3 (sortie du 2026-12-08, releases GitHub) : dernier correctif de la
     # ligne 13.3. L'image officielle tourne sous l'uid 472 et contient curl.
     image: grafana/grafana:13.3.3

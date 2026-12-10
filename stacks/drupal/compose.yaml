@@ -21,8 +21,15 @@
 
 name: fidfh-drupal
 
+x-durci: &durci
+  # Aucun conteneur ne gagne de privilège nouveau (binaire setuid, capacité de
+  # fichier) : no-new-privileges. Chaque service le reprend par « <<: *durci ».
+  security_opt:
+    - no-new-privileges:true
+
 services:
   db:
+    <<: *durci
     # Série 11.8 (LTS), correctif du 2 décembre 2026 (Docker Hub : mariadb).
     # Drupal 11 recommande l'isolement READ-COMMITTED et l'utf8mb4.
     image: mariadb:11.8.10
@@ -47,6 +54,7 @@ services:
       retries: 10
 
   drupal:
+    <<: *durci
     # Image du dépôt, construite par .github/workflows/images-drupal.yml et
     # publiée sur ghcr.io : version d'Open Intranet.
     image: ghcr.io/bourezbastien/fidfh-drupal:1.12.1

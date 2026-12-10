@@ -11,8 +11,15 @@
 
 name: fidfh-proxy
 
+x-durci: &durci
+  # Aucun conteneur ne gagne de privilège nouveau (binaire setuid, capacité de
+  # fichier) : no-new-privileges. Chaque service le reprend par « <<: *durci ».
+  security_opt:
+    - no-new-privileges:true
+
 services:
   caddy:
+    <<: *durci
     image: ${CADDY_IMAGE:?}
     restart: unless-stopped
     env_file: .env

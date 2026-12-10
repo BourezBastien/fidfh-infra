@@ -13,6 +13,12 @@
 
 name: fidfh-keycloak
 
+x-durci: &durci
+  # Aucun conteneur ne gagne de privilège nouveau (binaire setuid, capacité de
+  # fichier) : no-new-privileges. Chaque service le reprend par « <<: *durci ».
+  security_opt:
+    - no-new-privileges:true
+
 x-keycloak-image: &keycloak-image
   image: fidfh/keycloak:26.8.2
   build:
@@ -21,6 +27,7 @@ x-keycloak-image: &keycloak-image
 
 services:
   db:
+    <<: *durci
     image: mariadb:11.8
     restart: unless-stopped
     command:
@@ -42,7 +49,7 @@ services:
       - keycloak-db:/var/lib/mysql
 
   keycloak:
-    <<: *keycloak-image
+    <<: [*keycloak-image, *durci]
     restart: unless-stopped
     command: ["start", "--optimized"]
     environment:
@@ -88,7 +95,7 @@ services:
       retries: 12
 
   keycloak-config:
-    <<: *keycloak-image
+    <<: [*keycloak-image, *durci]
     # Un seul passage à chaque « up » : il règle, puis s'arrête. Il lit tout le
     # .env (clients, groupes, utilisateur de test) : le script configure-realm.sh
     # y trouve CLIENT_<nom>_SECRET et CLIENT_<nom>_REDIRECT_URIS pour chaque

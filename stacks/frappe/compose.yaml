@@ -18,7 +18,14 @@
 
 name: frappe-dmz
 
+x-durci: &durci
+  # Aucun conteneur ne gagne de privilège nouveau (binaire setuid, capacité de
+  # fichier) : no-new-privileges. Chaque service le reprend par « <<: *durci ».
+  security_opt:
+    - no-new-privileges:true
+
 x-customizable-image: &customizable_image
+  <<: *durci
   image: ${CUSTOM_IMAGE:-frappe-dmz}:${CUSTOM_TAG:-local}
   pull_policy: ${PULL_POLICY:-missing}
   restart: ${RESTART_POLICY:-unless-stopped}
@@ -136,6 +143,7 @@ services:
     command: bench schedule
 
   db:
+    <<: *durci
     image: mariadb:11.8
     restart: unless-stopped
     healthcheck:
@@ -160,16 +168,19 @@ services:
       - db-data:/var/lib/mysql
 
   redis-cache:
+    <<: *durci
     image: redis:8.6-alpine
     restart: unless-stopped
 
   redis-queue:
+    <<: *durci
     image: redis:8.6-alpine
     restart: unless-stopped
     volumes:
       - redis-queue-data:/data
 
   proxy:
+    <<: *durci
     image: traefik:v3.8
     restart: unless-stopped
     command:

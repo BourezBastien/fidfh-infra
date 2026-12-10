@@ -41,8 +41,15 @@
 
 name: fidfh-sfu
 
+x-durci: &durci
+  # Aucun conteneur ne gagne de privilège nouveau (binaire setuid, capacité de
+  # fichier) : no-new-privileges. Chaque service le reprend par « <<: *durci ».
+  security_opt:
+    - no-new-privileges:true
+
 services:
   sfu:
+    <<: *durci
     # Épinglée au tag que publie le workflow du dépôt (.github/workflows/
     # meet-sfu-build.yml : type=sha, format=short) et à l'empreinte de son
     # index. Ce workflow ne publie aucun tag de version : « latest »,

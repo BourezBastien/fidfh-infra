@@ -12,8 +12,15 @@
 
 name: fidfh-commun
 
+x-durci: &durci
+  # Aucun conteneur ne gagne de privilège nouveau (binaire setuid, capacité de
+  # fichier) : no-new-privileges. Chaque service le reprend par « <<: *durci ».
+  security_opt:
+    - no-new-privileges:true
+
 services:
   cadvisor:
+    <<: *durci
     # Dernière version publiée au 2026-12-09 (releases du dépôt google/cadvisor).
     # Publiée sur ghcr.io : gcr.io ne porte plus que « latest » (aux manifestes,
     # toute étiquette de version y est « not found »).

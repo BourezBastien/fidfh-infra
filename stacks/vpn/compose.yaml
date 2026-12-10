@@ -37,9 +37,16 @@
 
 name: fidfh-vpn
 
+x-durci: &durci
+  # Aucun conteneur ne gagne de privilège nouveau (binaire setuid, capacité de
+  # fichier) : no-new-privileges. Chaque service le reprend par « <<: *durci ».
+  security_opt:
+    - no-new-privileges:true
+
 services:
   # --- Keycloak Interne -----------------------------------------------------
   db:
+    <<: *durci
     # 11.8 est la série LTS de MariaDB ; 11.8.10 sa dernière révision
     # (Docker Hub, 2026-12-09). Mêmes réglages que la pile « keycloak ».
     image: mariadb:11.8.10
@@ -63,6 +70,7 @@ services:
       - keycloak-db:/var/lib/mysql
 
   keycloak:
+    <<: *durci
     # Image officielle, non optimisée : « start » reconstruit au démarrage si
     # une option de build a changé (KC_HEALTH_ENABLED en est une). Pas de port
     # publié : le Caddy de la pile le joint par son nom.
@@ -111,6 +119,7 @@ services:
       retries: 12
 
   keycloak-config:
+    <<: *durci
     # Un seul passage à chaque « up » : il règle le realm, les clients, les
     # groupes et l'utilisateur de test, puis s'arrête. Idempotent.
     image: quay.io/keycloak/keycloak:26.8.2
@@ -147,6 +156,7 @@ services:
   # publiée le même jour.
 
   management:
+    <<: *durci
     # La configuration vient de management.json, rendu par install.sh (il
     # contient des secrets). Le service écoute en HTTP simple sur le port 80 :
     # HTTP et gRPC partagent ce port, le TLS est terminé par les proxys.
@@ -192,12 +202,14 @@ services:
       retries: 10
 
   signal:
+    <<: *durci
     # WebSocket de signal sur le port 80, gRPC sur le port 10000.
     image: netbirdio/signal:0.85.0
     restart: unless-stopped
     command: ["--port", "80", "--log-file", "console"]
 
   relay:
+    <<: *durci
     # Relais WebSocket des pairs qui ne se joignent pas directement. Il
     # s'annonce sous le nom public, derrière les proxys.
     image: netbirdio/relay:0.85.0
@@ -209,6 +221,7 @@ services:
       NB_AUTH_SECRET: ${NETBIRD_RELAY_SECRET:?}
 
   dashboard:
+    <<: *durci
     # Tableau de bord, servi par le Caddy sur « /* ». Il est joint depuis le
     # navigateur : les adresses sont celles du nom public. Client public,
     # sans secret (un secret servi à un navigateur n'en est pas un).
@@ -234,6 +247,7 @@ services:
 
   # --- Résolveur des noms internes -------------------------------------------
   dns:
+    <<: *durci
     # CoreDNS répond pour les trois noms internes, qui n'existent nulle part
     # ailleurs (Corefile). Un groupe de serveurs de noms NetBird y envoie les
     # requêtes des pairs : setup-key.sh le crée. Port 5353 dans le conteneur,
@@ -263,6 +277,7 @@ services:
 
   # --- Caddy : inverseur des noms internes et écouteur du nom public ---------
   caddy:
+    <<: *durci
     # Image de la pile, construite par la CI : caddy:2.11.9 officiel + module
     # DNS Cloudflare (images/caddy/Containerfile).
     image: ${CADDY_IMAGE:?CADDY_IMAGE absent du .env}

@@ -109,9 +109,12 @@ env_set KC_PROXY_TRUSTED_ADDRESSES "$(env_get FIDFH_CADDY_IP)"
 
 # Console d'administration de Keycloak Interne : la VM elle-même (le service
 # d'annuaire de NetBird y passe par le proxy de la DMZ, donc avec l'adresse de
-# la VM pour visiteur), les deux réseaux de la VM, la plage des pairs NetBird
-# (même règle que sur le proxy de la DMZ), et ce qu'on y ajoute.
-adresses_admin=("${FIDFH_IP_DMZ}/32" "${FIDFH_IP}/32" "${FIDFH_IP%.*}.0/24" "${FIDFH_IP_DMZ%.*}.0/24" "100.64.0.0/10")
+# la VM pour visiteur), la plage des pairs NetBird (même règle que sur le proxy
+# de la DMZ), et ce qu'on y ajoute. Pas les réseaux de la VM : une machine
+# compromise de la DMZ n'a pas à administrer l'identité de l'interne (les deux
+# réseaux y figuraient : la console était servie à toute la DMZ, vu le
+# 2026-12-10 par le test R6 de la batterie).
+adresses_admin=("${FIDFH_IP_DMZ}/32" "${FIDFH_IP}/32" "100.64.0.0/10")
 read -r -a extra <<<"$(env_get KEYCLOAK_ADMIN_CIDRS_EXTRA)" || true
 for adresse in ${extra[@]+"${extra[@]}"}; do adresses_admin+=("$adresse"); done
 env_set KEYCLOAK_ADMIN_CIDRS "${adresses_admin[*]}"

@@ -15,12 +15,16 @@ Deux contrôles par pile :
 2. (rendu) si « docker compose » est disponible, chaque fichier est rendu
    (« config ») avec une valeur fictive pour chaque variable, transmise par
    l'environnement du processus : erreur de syntaxe, clé en double ou chemin
-   de fichier introuvable le font échouer.
+   de fichier introuvable le font échouer. Du rendu ressort un troisième
+   contrôle : aucun conteneur ne doit gagner de privilège nouveau
+   (no-new-privileges) — un service ajouté sans l'ancre « x-durci » de sa
+   pile est refusé.
 
     python3 tests/compose-yaml/rendu.py            # de n'importe quel dossier
 """
 
 import glob
+import json
 import os
 import re
 import shutil
@@ -30,6 +34,7 @@ import sys
 VARIABLE = re.compile(r"(?<!\$)\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(:[-+?][^}]*)?\}|([A-Za-z_][A-Za-z0-9_]*))")
 DECLAREE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=", re.M)
 COMMENTAIRE = re.compile(r"(?m)^\s*#.*$")
+SANS_PRIVILEGE_NOUVEAU = "no-new-privileges"
 
 
 def variables(texte):
@@ -92,10 +97,10 @@ def controle_pile(dossier, avec_docker):
         for fichier in fichiers:
             arguments += ["-f", fichier]
         commande = [
-            "docker", "compose",
+            "docker", "compose", "--profile", "*",
             "--project-directory", dossier,
             *arguments,
-            "config", "--quiet", "--no-env-resolution",
+            "config", "--format", "json", "--no-env-resolution",
         ]
         rendu = subprocess.run(commande, env=environnement, capture_output=True, text=True,
                                encoding="utf-8", errors="replace", check=False)
@@ -105,6 +110,19 @@ def controle_pile(dossier, avec_docker):
             erreurs.append("%s : %s ne se rend pas : %s" % (nom, noms, sortie[-400:]))
         elif "variable is not set" in sortie or "variable is required" in sortie:
             erreurs.append("%s : %s : %s" % (nom, noms, sortie[-400:]))
+        else:
+            try:
+                services = json.loads(rendu.stdout).get("services") or {}
+            except ValueError:
+                erreurs.append("%s : %s : rendu illisible" % (nom, noms))
+            else:
+                sans = sorted(
+                    service for service, contenu in services.items()
+                    if not any(str(option).startswith(SANS_PRIVILEGE_NOUVEAU)
+                               for option in ((contenu or {}).get("security_opt") or []))
+                )
+                if sans:
+                    erreurs.append("%s : conteneur(s) sans no-new-privileges : %s" % (nom, ", ".join(sans)))
     return erreurs
 
 
