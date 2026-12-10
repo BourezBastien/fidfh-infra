@@ -251,15 +251,18 @@ policy_out: ACCEPT
 log_ratelimit: enable=1,rate=3/second,burst=5
 
 [RULES]
-# Administration : SSH et console, depuis l'adresse d'administration fixe.
+# Administration : SSH, console (8006) et proxy des consoles SPICE (3128),
+# depuis l'adresse d'administration.
 IN SSH(ACCEPT) -source $ADMIN_IP/32
 IN ACCEPT -source $ADMIN_IP/32 -p tcp -dport 8006
+IN ACCEPT -source $ADMIN_IP/32 -p tcp -dport 3128
 CONF
 	# … et par le VPN, pour ses pairs.
 	for vpn in $(adresses_vpn); do
 		cat >> "$FIREWALL" <<CONF
 IN SSH(ACCEPT) -source $vpn/32
 IN ACCEPT -source $vpn/32 -p tcp -dport 8006
+IN ACCEPT -source $vpn/32 -p tcp -dport 3128
 CONF
 	done
 	# Les VM ne joignent l'hôte que pour Tang (déverrouillage de leurs disques)
@@ -299,12 +302,20 @@ section_parefeu() {
 		printf '%s\n' "$compile_out" | /usr/bin/grep -iE 'unable to parse|error' | head -5
 		die "les règles ne compilent pas : pare-feu laissé désactivé, rien n'est appliqué"
 	fi
+	# Le filet avant l'armement, jamais après : un pare-feu armé sans retour
+	# arrière programmé est une coupure possible.
+	arm_disarm_timer
 	sed -i 's/^enable: 0$/enable: 1/' "$FIREWALL"
 	pve-firewall restart >/dev/null 2>&1 || systemctl restart pve-firewall
 	etat_fw=$(pve-firewall status 2>/dev/null || true)
-	/usr/bin/grep -q enabled <<< "$etat_fw" || die "le pare-feu PVE reste désactivé"
-	arm_disarm_timer
-	echo "  règles posées et compilées : SSH et 8006 depuis $ADMIN_IP et depuis la VM du"
+	if ! /usr/bin/grep -q enabled <<< "$etat_fw"; then
+		# Il ne s'est pas armé : rien ne reste à demi-posé.
+		systemctl stop "$DISARM_TIMER" 2>/dev/null || true
+		sed -i 's/^enable: 1$/enable: 0/' "$FIREWALL"
+		pve-firewall restart >/dev/null 2>&1 || true
+		die "le pare-feu PVE ne s'arme pas : règles laissées désactivées"
+	fi
+	echo "  règles posées et compilées : SSH, console 8006 et proxy SPICE 3128 depuis $ADMIN_IP et depuis la VM du"
 	echo "  VPN ($(adresses_vpn | tr '\n' ' ')), Tang et la fabrique depuis les réseaux des VM, icmp ;"
 	echo "  retour arrière armé ${FIDFH_ARM_MIN:-3} min"
 }
