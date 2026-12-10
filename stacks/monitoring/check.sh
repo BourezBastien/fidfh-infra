@@ -95,15 +95,30 @@ done
 etape "monitoring — règles d'alerte"
 # Une règle mal écrite ne met pas Prometheus en panne : il continue sans elle.
 # L'API dit ce qui est réellement chargé : « nombre de règles, nombre de groupes en erreur ».
-regles=$(curl -s -m 15 "http://$IP:9090/api/v1/rules" | python3 -c '
+# Après un démarrage, un groupe n'est évalué qu'à la première échéance (30 s) :
+# sa santé vaut alors « unknown », qui n'est pas une erreur (vu au rodage).
+regles_prometheus() {
+	curl -s -m 15 "http://$IP:9090/api/v1/rules" | python3 -c '
 import json, sys
 try:
-    groupes = json.load(sys.stdin)["data"]["groups"]
+	groupes = json.load(sys.stdin)["data"]["groups"]
 except (ValueError, KeyError, TypeError):
-    print("illisible")
-    sys.exit()
+	print("illisible")
+	sys.exit()
+if any(g.get("health") == "unknown" for g in groupes):
+	print("inconnu")
+	sys.exit()
 print(len(groupes), sum(len(g["rules"]) for g in groupes), sum(g.get("health") != "ok" for g in groupes))
-' 2>/dev/null) || regles="illisible"
+' 2>/dev/null
+}
+n=0
+regles=$(regles_prometheus || true)
+until [ -n "${regles:-}" ] && [ "$regles" != inconnu ]; do
+	n=$((n + 1))
+	[ "$n" -lt 12 ] || break
+	sleep 10
+	regles=$(regles_prometheus || true)
+done
 if [ "$regles" = "1 6 0" ]; then
 	ok "les 6 règles d'alerte sont chargées, aucune en erreur"
 else
@@ -125,14 +140,16 @@ for cible in cibles:
     print(etiquettes.get("vm", "-"), etiquettes.get("job", "-"), cible.get("health", "?"), cible.get("lastError") or "-")
 ' 2>/dev/null
 }
-# Le premier prélèvement suit le démarrage de près : on laisse jusqu'à 90 s.
+# Les tout premiers prélèvements suivent le démarrage de près : on laisse
+# chaque cible sortir de « unknown » (jusqu'à 150 s).
 n=0
-until printf '%s\n' "$(cibles_prometheus)" | awk '$1 == "monitoring" && $3 == "up" { trouve = 1 } END { exit !trouve }'; do
+until printf '%s\n' "$(cibles_prometheus)" | awk '$3 == "unknown" { attendre = 1 } END { exit attendre }'; do
 	n=$((n + 1))
-	[ "$n" -lt 10 ] || break
+	[ "$n" -lt 15 ] || break
 	sleep 10
 done
 cibles=$(cibles_prometheus)
+# La VM de supervision se collecte elle-même : rien ne l'en dispense.
 for role in $FIDFH_ROLES; do
 	node=$(printf '%s\n' "$cibles" | awk -v r="$role" '$1 == r && $2 == "node_exporter" { print $3; exit }')
 	cadvisor=$(printf '%s\n' "$cibles" | awk -v r="$role" '$1 == r && $2 == "cadvisor" { print $3; exit }')

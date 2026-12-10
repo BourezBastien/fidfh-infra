@@ -199,6 +199,9 @@ ok "management.json rendu (0600), JSON valide"
 
 etape "Conteneurs"
 compose_up
+# Caddy, CoreDNS et le service de gestion lisent leurs fichiers montés à leur
+# démarrage seuls : ils redémarrent quand ces fichiers changent.
+relancer_si_change vpn "$(empreinte_fichiers Caddyfile Corefile management.json)" caddy dns management
 
 etape "Réglage du realm et des clients (keycloak-config)"
 # Un seul passage : le conteneur s'arrête normalement. Son code de sortie dit

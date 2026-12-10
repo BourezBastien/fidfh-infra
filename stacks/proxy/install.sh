@@ -67,6 +67,9 @@ echo "  .env prêt"
 etape "Démarrage de Caddy et émission du certificat joker"
 docker compose pull --quiet 2>/dev/null || docker compose pull
 compose_up
+# Caddy lit ses fichiers montés à son démarrage seul : il redémarre quand
+# ils changent.
+relancer_si_change proxy "$(empreinte_fichiers Caddyfile conf/tls.caddy)" caddy
 wait_healthy 180 || { docker compose logs --tail 40 >&2; die "Caddy ne devient pas sain"; }
 if [ "$(env_get TLS_MODE)" = dns-01 ]; then
 	n=0

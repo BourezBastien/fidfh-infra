@@ -133,6 +133,12 @@ fidfh_input_tcp() {
 	# Le SFU de la visio tourne en réseau de l'hôte : sa signalisation (TCP
 	# 3000) arrive dans la chaîne d'entrée, réservée au proxy de la DMZ.
 	sfu) echo "9100@$(fidfh_ip monitoring)/32 3000@$(fidfh_ip proxy)/32" ;;
+	# La VM de supervision se collecte elle-même : sa requête part d'un
+	# conteneur de sa pile, avec l'adresse de son réseau Docker, et non celle de
+	# la VM (vue au rodage : sa cible « node_exporter » restait « down »). La
+	# plage couvre les réseaux que Docker alloue d'office (documentation Docker,
+	# « Subnet allocation » : de 172.17.0.0 à 172.31.255.255).
+	monitoring) echo "9100@$(fidfh_ip monitoring)/32 9100@172.16.0.0/12" ;;
 	*) echo "9100@$(fidfh_ip monitoring)/32" ;;
 	esac
 }
@@ -211,6 +217,27 @@ fidfh_secrets_partages() {
 # --- Attentes et contrôles ---------------------------------------------------
 # compose_up : lance ou met à jour la pile, conteneurs obsolètes retirés.
 compose_up() { docker compose up -d --remove-orphans; }
+
+# Fichiers de configuration montés dans un conteneur. Un « up » ne recrée pas
+# un conteneur dont la pile n'a pas changé, et un fichier monté n'est relu
+# qu'au démarrage de son service : sans quoi une correction du fichier restait
+# sans effet (vu au rodage : un Caddyfile corrigé, un écouteur inchangé).
+# empreinte_fichiers rend l'empreinte d'un ensemble de fichiers du dossier de
+# la pile ; relancer_si_change EMPREINTE CLE service… redémarre les services
+# quand elle diffère de celle du passage précédent (.empreinte-CLE, dans le
+# dossier de la pile).
+empreinte_fichiers() { sha256sum "$@" | sha256sum | awk '{print $1}'; }
+relancer_si_change() {
+	local cle=$1 empreinte=$2
+	shift 2
+	if [ "$(cat ".empreinte-$cle" 2>/dev/null || true)" = "$empreinte" ]; then
+		echo "  configuration montée inchangée : $(printf '%s ' "$@")non relancés"
+		return 0
+	fi
+	docker compose restart -t 20 "$@" >/dev/null
+	printf '%s\n' "$empreinte" > ".empreinte-$cle"
+	echo "  configuration montée changée : $(printf '%s ' "$@")relancés"
+}
 
 compose_ps() { docker compose ps --format json 2>/dev/null || true; }
 
