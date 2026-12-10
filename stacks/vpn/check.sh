@@ -121,10 +121,13 @@ code=$(code_ecouteur /)
 case "$code" in 2?? | 3??) ok "tableau de bord NetBird sur / : $code" ;; *) ko "tableau de bord NetBird sur / : code $code" ;; esac
 
 # h2c : HTTP/2 en clair jusqu'à l'écouteur, comme le proxy de la DMZ peut le
-# faire pour le gRPC. curl imprime le code puis la version HTTP négociée.
+# faire pour le gRPC. « /api/ » n'est pas une route de NetBird : le service de
+# gestion rend lui-même « 404 page not found » (Go, sans jeton requis), et
+# c'est sa présence en HTTP/2 qui est éprouvée ici. curl imprime le code puis
+# la version HTTP négociée.
 lu=$(curl -s -o /dev/null -m 15 --http2-prior-knowledge -w '%{http_code} %{http_version}' \
 	-H "Host: ${NETBIRD_DOMAIN}" "${ECOUTEUR}/api/" || true)
-controle "écouteur public en h2c (code, version HTTP)" "200 2" "$lu"
+controle "écouteur public en h2c (404 du service de gestion, version HTTP)" "404 2" "$lu"
 
 # Le gRPC de gestion, en h2c derrière l'écouteur : une requête gRPC sans jeton
 # est refusée par le service lui-même, en HTTP 200 (le refus est dans les
@@ -179,26 +182,32 @@ for nom in "$FIDFH_FQDN_SUITE" "$FIDFH_FQDN_INTRANET" "$FIDFH_FQDN_MONITORING"; 
 		ok "joker ${FIDFH_DOMAIN} servi pour ${nom} (TLS validé, code ${code})"
 	fi
 done
-# Le journal de Caddy : émission ou renouvellement du joker.
+# Le journal de Caddy : le joker est bien sous sa gestion. « certificate
+# obtained successfully » n'apparaît qu'après un défi public (DNS-01) ; avec
+# l'autorité locale, Caddy dit seulement qu'il gère le domaine (vu au rodage).
 journal=$(docker compose logs --no-log-prefix caddy 2>&1 |
-	/usr/bin/grep -F "*.${FIDFH_DOMAIN}" | /usr/bin/grep -E 'certificate obtained successfully|renew' |
+	/usr/bin/grep -F "*.${FIDFH_DOMAIN}" |
+	/usr/bin/grep -E 'enabling automatic TLS certificate management|certificate obtained successfully|renew' |
 	tail -n 1 || true)
 if [ -n "$journal" ]; then
-	ok "journal Caddy : joker *.${FIDFH_DOMAIN} obtenu ou renouvelé"
+	ok "journal Caddy : joker *.${FIDFH_DOMAIN} sous sa gestion (émis ou renouvelé)"
 else
-	ko "journal Caddy : ni émission ni renouvellement du joker *.${FIDFH_DOMAIN} (docker compose logs caddy)"
+	ko "journal Caddy : le joker *.${FIDFH_DOMAIN} n'apparaît pas comme géré (docker compose logs caddy)"
 fi
 
 # Résolveur de la pile : une requête DNS réelle (RFC 1035, udp/53), en Python
 # seul, sans dépendre de dig. adresse_dns SERVEUR NOM rend l'adresse du nom, ou
-# rien (pas de réponse, ou port fermé).
+# rien (pas de réponse, ou port fermé). Une erreur du contrôle lui-même se
+# voit à son code de sortie : elle n'est jamais lue comme « aucune réponse ».
 adresse_dns() {
 	python3 - "$1" "$2" <<'PY'
 import socket, struct, sys
 
 serveur, nom = sys.argv[1], sys.argv[2]
 question = b"".join(bytes([len(morceau)]) + morceau.encode() for morceau in nom.split(".")) + b"\x00"
-requete = b"\xab\xcd" + struct.pack("!HHHH", 0x0100, 1, 0, 0, 0) + question + struct.pack("!HH", 1, 1)
+# En-tête de 12 octets : identifiant, puis cinq champs de 16 bits (drapeaux,
+# et les quatre comptes : question, réponse, autorité, additionnel).
+requete = b"\xab\xcd" + struct.pack("!HHHHH", 0x0100, 1, 0, 0, 0) + question + struct.pack("!HH", 1, 1)
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.settimeout(5)
 try:
@@ -227,17 +236,30 @@ for _ in range(nb_reponses):
     pos += longueur
 PY
 }
-controle "résolveur : ${FIDFH_FQDN_INTRANET}" "$FIDFH_IP_INTRANET" "$(adresse_dns "$FIDFH_IP" "$FIDFH_FQDN_INTRANET")"
-controle "résolveur : ${FIDFH_FQDN_SUITE}" "$FIDFH_IP_SUITE" "$(adresse_dns "$FIDFH_IP" "$FIDFH_FQDN_SUITE")"
-controle "résolveur : ${FIDFH_FQDN_MONITORING}" "$FIDFH_IP_MONITORING" "$(adresse_dns "$FIDFH_IP" "$FIDFH_FQDN_MONITORING")"
+# controle_dns LIBELLÉ SERVEUR NOM ATTENDU : ATTENDU vide quand le résolveur ne
+# doit pas répondre depuis SERVEUR.
+controle_dns() {
+	local obtenu
+	if ! obtenu=$(adresse_dns "$2" "$3"); then
+		ko "$1 : erreur interne du contrôle (requête DNS)"
+	elif [ -z "$obtenu" ] && [ -n "$4" ]; then
+		ko "$1 : aucune réponse du résolveur $2"
+	elif [ "$obtenu" = "$4" ]; then
+		ok "$1 : ${obtenu:-aucune réponse}"
+	else
+		ko "$1 : attendu « $4 », obtenu « $obtenu »"
+	fi
+}
+controle_dns "résolveur : ${FIDFH_FQDN_INTRANET}" "$FIDFH_IP" "$FIDFH_FQDN_INTRANET" "$FIDFH_IP_INTRANET"
+controle_dns "résolveur : ${FIDFH_FQDN_SUITE}" "$FIDFH_IP" "$FIDFH_FQDN_SUITE" "$FIDFH_IP_SUITE"
+controle_dns "résolveur : ${FIDFH_FQDN_MONITORING}" "$FIDFH_IP" "$FIDFH_FQDN_MONITORING" "$FIDFH_IP_MONITORING"
 
 echo "== 5. Ce qui ne doit pas répondre, et fichiers de secrets"
 controle "pas de TLS sur l'adresse DMZ (443 fermé : ${FIDFH_IP_DMZ})" "000" \
 	"$(curl -s -o /dev/null -m 5 -w '%{http_code}' "https://${FIDFH_IP_DMZ}/" || true)"
 controle "écouteur du nom public absent de l'adresse interne (${FIDFH_IP}:8080)" "000" \
 	"$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://${FIDFH_IP}:8080/" || true)"
-controle "résolveur absent de l'adresse DMZ (${FIDFH_IP_DMZ}:53)" "" \
-	"$(adresse_dns "$FIDFH_IP_DMZ" "$FIDFH_FQDN_SUITE")"
+controle_dns "résolveur absent de l'adresse DMZ (${FIDFH_IP_DMZ}:53)" "$FIDFH_IP_DMZ" "$FIDFH_FQDN_SUITE" ""
 controle ".env : droits" "600" "$(stat -c '%a' .env 2>/dev/null || echo absent)"
 if [ -f /opt/fidfh/.secrets-export.env ]; then
 	controle "secrets exportés : droits" "600" "$(stat -c '%a' /opt/fidfh/.secrets-export.env)"
