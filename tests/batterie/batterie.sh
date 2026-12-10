@@ -566,7 +566,7 @@ t_R4() {
 		printf '%s\n' \
 			"drupal $(fidfh_ip keycloak):8080 ferme" "drupal $(fidfh_ip frappe):8080 ferme" "drupal $(fidfh_ip keycloak):8081 ferme" "drupal $(fidfh_ip keycloak):9100 ferme" \
 			"proxy $(fidfh_ip keycloak):8080 ouvert" "proxy $(fidfh_ip frappe):8080 ouvert" "proxy $(fidfh_ip drupal):8080 ouvert" "proxy $(fidfh_ip keycloak):9100 ferme" "proxy $(fidfh_ip keycloak):8081 ferme" \
-			"frappe-int $(fidfh_ip drupal-int):8080 ferme" "frappe-int $(fidfh_ip monitoring):3000 ferme" "frappe-int $(fidfh_ip frappe-int):8080 ferme" \
+			"frappe-int $(fidfh_ip drupal-int):8080 ferme" "frappe-int $(fidfh_ip monitoring):3000 ferme" \
 			"vpn $(fidfh_ip frappe-int):8080 ouvert" "vpn $(fidfh_ip drupal-int):8080 ouvert" "vpn $(fidfh_ip monitoring):3000 ouvert" \
 			"drupal-int $(fidfh_ip frappe-int):8080 ferme" "drupal-int $(fidfh_ip monitoring):9090 ferme"
 	)

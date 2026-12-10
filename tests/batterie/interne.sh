@@ -22,8 +22,9 @@ t_I5() { poste_present && echec I5 "poste de test présent : noms internes réso
 # Les ports de la supervision sont publiés sur l'adresse de sa VM, et non sur
 # sa boucle locale : chaque script dans la VM la relit lui-même.
 
-# prometheus_requete REQUÊTE : valeur d'un scalaire instantané, ou nombre de
-# séries d'un vecteur, que rend l'API de Prometheus depuis sa VM.
+# prometheus_requete REQUÊTE : valeur de la série unique d'un scalaire
+# instantané (« count(up) » rend un vecteur à un élément), telle que l'API de
+# Prometheus la donne depuis sa VM ; « ? » si elle n'en rend aucune.
 prometheus_requete() {
 	dans_vm_args "$(fidfh_ip monitoring)" "$1" 2>/dev/null <<'PROM' || echo "?"
 monip=$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -n 1)
@@ -32,7 +33,7 @@ import json, sys
 try:
 	d = json.load(sys.stdin)["data"]
 	r = d["result"]
-	print(r[0]["value"][1] if d["resultType"] == "scalar" else len(r))
+	print(r[0]["value"][1] if r else "?")
 except Exception:
 	print("?")'
 PROM

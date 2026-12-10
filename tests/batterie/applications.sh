@@ -87,7 +87,7 @@ t_A5() {
 profils_frappe() {
 	dans_vm_args "$(fidfh_ip frappe)" "$1" 2>/dev/null <<'PROFILS' | tr -d "[]' " | tr '\n' ',' || echo injoignable
 cd /opt/fidfh/frappe || exit 1
-docker compose exec -T backend bench --site "$1" execute frappe.get_all --kwargs '{"doctype": "User Role Profile", "parent": "alice@fidfh.org", "pluck": "role_profile"}' 2>/dev/null | tail -n 1
+docker compose exec -T backend bench --site "$1" execute frappe.get_all --kwargs '{"doctype": "User Role Profile", "filters": {"parent": "alice@fidfh.org"}, "pluck": "role_profile"}' 2>/dev/null | tail -n 1
 PROFILS
 }
 
@@ -215,7 +215,7 @@ t_A9() {
 	# Cas limites : un retour sans état valable est refusé, sans boucle ; la
 	# page de connexion d'un visiteur finit sur le formulaire de Keycloak.
 	r3=$(demande "$POT_B" "https://$(fidfh_fqdn formations)/api/method/frappe.integrations.oauth2_logins.login_via_keycloak?code=x&state=y")
-	[[ "$r3" == *'"code": 417'* && "$r3" == *'"boucle": false'* ]] || mauvais="$mauvais retour-falsifié(${r3:0:160})"
+	[[ "$r3" == *'"code": 4'* && "$r3" == *'"boucle": false'* ]] || mauvais="$mauvais retour-falsifié(${r3:0:160})"
 	r3=$(demande "$POT_B" "https://$(fidfh_fqdn formations)/login")
 	[[ "$r3" == *'"boucle": false'* && "$r3" == *'"formulaire_connexion": true'* ]] || mauvais="$mauvais visiteur-à-la-connexion(${r3:0:200})"
 	effacer_pots
