@@ -20,10 +20,11 @@
 #                        « * » : tous publics, par conception (proxy, SFU, VPN).
 #
 # Applique : nftables (table fidfh : entrée en refus par défaut, ports publiés
-# par Docker réservés à leurs sources, sans toucher aux chaînes de Docker),
-# sshd aux clés seulement, fail2ban, CrowdSec + bouncer nftables,
-# node_exporter (9100, réservé à la supervision par le pare-feu), sysctl,
-# mises à jour de sécurité automatiques, auditd, lynis.
+# par Docker réservés à leurs sources, la VM ne route que ses conteneurs, sans
+# toucher aux chaînes de Docker), sshd aux clés seulement, fail2ban, CrowdSec +
+# bouncer nftables, node_exporter (9100, réservé à la supervision par le
+# pare-feu), deux serveurs de noms, sysctl, mises à jour de sécurité
+# automatiques, auditd, lynis.
 #
 # Aucun secret : tout vient de l'environnement.
 
@@ -42,11 +43,6 @@ SSH_FROM=${FIDFH_SSH_FROM:-"$GATEWAY/32"}
 INPUT_TCP=${FIDFH_INPUT_TCP:-}
 INPUT_UDP=${FIDFH_INPUT_UDP:-}
 DOCKER_SOURCES=${FIDFH_DOCKER_SOURCES:-}
-# Carte qui porte l'adresse de la VM : c'est par elle qu'arrive le trafic
-# publié par Docker (interface de la route par défaut à défaut de mieux).
-IFACE=$(ip -o -4 addr show | awk -v ip="$IP" 'index($4, ip "/") == 1 { print $2; exit }')
-[ -n "$IFACE" ] || IFACE=$(ip -o -4 route show default | awk '{print $5; exit}')
-[ -n "$IFACE" ] || die "impossible de trouver l'interface réseau de $IP"
 
 # Une source se écrit « adresse/masque » ; un port « 8080 » ou « 40000-40003 ».
 SOURCE_RX='^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$'
@@ -101,7 +97,17 @@ CONF
 sysctl --system >/dev/null
 echo "  appliqué"
 
-etape "nftables : table fidfh (entrée en refus par défaut, ports publiés filtrés)"
+etape "Serveurs de noms (/etc/resolv.conf) : deux résolveurs"
+# L'installateur n'en déclare qu'un (la ligne de noyau de la fabrique n'admet
+# qu'une valeur) : lynis le signale (NETW-2705), et la panne du seul résolveur
+# prive la VM de tout nom. Le fichier est statique — adresses fixes, aucun
+# client DHCP, systemd-resolved inactif — et pris chez deux opérateurs.
+if ! awk '/^nameserver/ { n++ } END { exit !(n >= 2) }' /etc/resolv.conf; then
+	printf 'nameserver 1.1.1.1\nnameserver 9.9.9.9\noptions timeout:2 attempts:2\n' > /etc/resolv.conf
+fi
+echo "  $(awk '/^nameserver/ { printf "%s ", $2 }' /etc/resolv.conf)"
+
+etape "nftables : table fidfh (entrée en refus par défaut, la VM ne route que ses conteneurs)"
 # /etc/nftables.conf est le seul fichier que nftables.service charge au
 # démarrage. Notre table y est écrite seule, SANS « flush ruleset » : les
 # règles de Docker survivent ainsi à chaque chargement. L'original est gardé.
@@ -112,8 +118,16 @@ etape "nftables : table fidfh (entrée en refus par défaut, ports publiés filt
 # FIDFH — pare-feu de la VM. Table dédiée : elle coexiste avec les tables de
 # Docker ; un paquet est perdu si CETTE table le refuse.
 #   entree          : ce que la VM accepte pour elle-même (refus par défaut) ;
-#   publies         : ports publiés par Docker (trafic translaté, donc
-#                     « forward », pas « input »), réservés à leurs sources.
+#   publies         : ce qu'elle laisse passer (transit), refus par défaut :
+#                     de et vers les réseaux de ses conteneurs, et par ses
+#                     cartes seulement du trafic translaté (ports publiés).
+#                     Une VM ne sert jamais de routeur entre ses cartes : un
+#                     voisin de la DMZ ne gagne pas l'interne en la prenant
+#                     pour passerelle (c'est le pare-feu de l'hôte qui sépare
+#                     les zones), ni un réseau de conteneurs en visant une
+#                     adresse de conteneur ;
+#   filtre_publies  : les ports publiés par Docker (trafic translaté), réservés
+#                     à leurs sources.
 # Les trois premières lignes rendent le fichier rejouable sans doublon : la
 # table est vidée puis reconstruite en une seule transaction.
 table inet fidfh
@@ -139,14 +153,32 @@ CONF
 	cat <<'CONF'
 	}
 	chain publies {
-		type filter hook forward priority filter; policy accept;
+		type filter hook forward priority filter; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		iifname != "docker0" iifname != "br-*" ct status & dnat == 0 drop
 CONF
+	# Plusieurs cartes (la VM du VPN) : ce qui entre par une carte ne rejoint
+	# que les ports publiés sur une adresse de son réseau. Sans cette règle, un
+	# voisin de la DMZ atteignait l'écouteur interne de la VM du VPN en prenant
+	# son adresse DMZ pour routeur (vu le 2026-12-10) : le trafic restait sur le
+	# pont, sous la règle de l'hôte qui sépare les zones.
+	cartes=$(ip -o -4 addr show scope global | awk '$2 !~ /^(docker0|br-|veth)/ { print $2 }')
+	for carte in $cartes; do
+		reseau=$(ip -o -4 route show dev "$carte" | awk '$1 ~ /\// { print $1; exit }')
+		[ -n "$reseau" ] || die "réseau de la carte $carte introuvable"
+		echo "		iifname \"$carte\" ct original ip daddr != $reseau drop"
+	done
 	if [ "$DOCKER_SOURCES" != "*" ]; then
 		cat <<CONF
-		iifname "$IFACE" ct status dnat ct state new jump filtre_publies
+		iifname != "docker0" iifname != "br-*" jump filtre_publies
 CONF
 	fi
 	cat <<'CONF'
+		oifname "docker0" accept
+		oifname "br-*" accept
+		iifname "docker0" accept
+		iifname "br-*" accept
 	}
 	chain filtre_publies {
 CONF
@@ -171,7 +203,15 @@ systemctl stop fidfh-nft-secours.timer fidfh-nft-secours.service >/dev/null 2>&1
 systemctl reset-failed fidfh-nft-secours.service fidfh-nft-secours.timer >/dev/null 2>&1 || true
 systemd-run --quiet --unit=fidfh-nft-secours --on-active=180 nft delete table inet fidfh ||
 	die "filet de secours impossible à armer : rien n'est appliqué"
-nft -f /etc/nftables.conf
+if systemctl is-active nftables >/dev/null 2>&1; then
+	nft -f /etc/nftables.conf
+else
+	# Premier passage : le service charge le fichier et devient « actif » (il
+	# l'est aussi après chaque démarrage). Jamais de « restart » ni de « stop »
+	# sur un service actif : son arrêt vide TOUTES les règles, celles de Docker
+	# comprises (ExecStop du fichier d'unité).
+	systemctl start nftables
+fi
 systemctl enable nftables >/dev/null 2>&1 || true
 nft list table inet fidfh >/dev/null || die "la table fidfh n'est pas chargée"
 echo "  table fidfh chargée : SSH depuis ${SSH_FROM} ; ports publiés : $(
@@ -305,6 +345,10 @@ echo "  actif"
 etape "Contrôles"
 regles_nft=$(nft list table inet fidfh 2>/dev/null || true)
 /usr/bin/grep -q 'policy drop' <<< "$regles_nft" || die "politique d'entrée non en refus"
+# Le transit est en refus par défaut lui aussi : sans lui, une VM à deux cartes
+# fait passer la DMZ vers l'interne (vu le 2026-12-10 sur la VM du VPN).
+/usr/bin/grep -A1 'chain publies' <<< "$regles_nft" | /usr/bin/grep -q 'policy drop' || die "politique de transit non en refus"
+[ "$(systemctl is-active nftables)" = active ] || die "le service nftables n'est pas actif : les règles ne reviendraient pas au démarrage"
 config_sshd=$(sshd -T)
 /usr/bin/grep -Eq '^passwordauthentication no$' <<< "$config_sshd" || die "sshd accepte encore les mots de passe"
 /usr/bin/grep -Eq '^permitrootlogin no$' <<< "$config_sshd" || die "sshd accepte encore root"
