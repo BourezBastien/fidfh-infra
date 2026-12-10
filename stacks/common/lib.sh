@@ -259,6 +259,10 @@ if [ -z "${FIDFH_CACERT:-}" ] && [ -f /opt/fidfh/common/ca-root.crt ]; then
 	export CURL_CA_BUNDLE SSL_CERT_FILE
 fi
 requete() { curl -s -o /dev/null -m 10 ${FIDFH_CACERT:+--cacert "$FIDFH_CACERT"} "$@"; }
+# corps [options curl] URL : corps de la réponse, pour qui le lit (avec
+# l'option « -o fichier », l'écrit). « requete » jette le corps : lui ajouter
+# « -o fichier » ne le rendrait pas.
+corps() { curl -s -m 10 ${FIDFH_CACERT:+--cacert "$FIDFH_CACERT"} "$@"; }
 
 # wait_url URL DÉLAI : attend une réponse HTTP (tout code) de l'URL.
 wait_url() {

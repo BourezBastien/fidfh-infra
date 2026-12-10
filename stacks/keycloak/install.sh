@@ -75,7 +75,7 @@ etape "Contrôles"
 url="http://$FIDFH_IP:8080/realms/$(env_get KEYCLOAK_REALM)"
 code=$(code_http "$url/.well-known/openid-configuration")
 [ "$code" = 200 ] && ok "realm joignable par le proxy ($FIDFH_IP:8080, code 200)" || ko "realm injoignable (code $code)"
-if requete "$url/.well-known/openid-configuration" -o /tmp/kc-oidc.json; then
+if corps -o /tmp/kc-oidc.json "$url/.well-known/openid-configuration"; then
 	/usr/bin/grep -q "\"issuer\":\"https://$(fidfh_fqdn id)/realms/" /tmp/kc-oidc.json &&
 		ok "émetteur des jetons : https://$(fidfh_fqdn id)/realms/$(env_get KEYCLOAK_REALM)" ||
 		ko "émetteur inattendu dans la découverte OpenID"
