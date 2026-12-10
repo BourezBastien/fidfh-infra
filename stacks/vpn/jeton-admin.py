@@ -31,6 +31,7 @@ import base64
 import hashlib
 import html
 import http.client
+import http.cookiejar
 import json
 import os
 import re
@@ -38,7 +39,9 @@ import secrets
 import socket
 import ssl
 import sys
+import urllib.error
 import urllib.parse
+import urllib.request
 
 CLIENT = "netbird_client"
 PORT_RESEAU = 53000
@@ -59,6 +62,18 @@ def parametre(nom):
     if not valeur:
         arreter("%s absent de l'environnement" % nom)
     return valeur
+
+
+def tracer(message):
+    """Une ligne d'avancement, sur le canal d'erreur : des codes, des chemins et
+    des noms de champs — jamais une valeur (ni le mot de passe, ni un code)."""
+    sys.stderr.write("  %s\n" % message)
+
+
+def chemin_de(url):
+    """L'hôte et le chemin d'une adresse, sans sa chaîne de requête."""
+    decoupe = urllib.parse.urlsplit(url)
+    return decoupe.netloc + decoupe.path
 
 
 NOM_PUBLIC = parametre("NETBIRD_DOMAIN")
@@ -97,27 +112,61 @@ class ConnexionPublique(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(brut, server_hostname=self.host)
 
 
+# Keycloak tient sa session de connexion dans des cookies : sans eux, chaque
+# envoi du formulaire rouvre une session vide, et la page de connexion revient
+# indéfiniment (vu au rodage). Un seul pot de cookies, pour tout l'échange.
+JAR = http.cookiejar.CookieJar()
+
+
+class SansRedirection(urllib.request.HTTPRedirectHandler):
+    """Les redirections reviennent à l'appelant : c'est lui qui les suit, une à une (et personne ne joint l'adresse de rappel)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class VersLeProxy(urllib.request.HTTPSHandler):
+    """HTTPS sous le nom public, joint par l'adresse du proxy de la DMZ."""
+
+    def __init__(self, contexte):
+        super().__init__()
+        self.contexte = contexte
+
+    def https_open(self, requete):
+        return self.do_open(self.une_connexion, requete, context=self.contexte, check_hostname=None)
+
+    def une_connexion(self, hote, **kwargs):
+        return ConnexionPublique(hote, self.contexte)
+
+
+OUVREUR = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    SansRedirection(),
+    VersLeProxy(ssl.create_default_context(cafile=os.environ.get("FIDFH_CACERT") or None)),
+    urllib.request.HTTPCookieProcessor(JAR),
+)
+
+
 def ouvrir(url, methode="GET", corps=None, entetes=None):
     """Requête HTTP. Les redirections ne sont pas suivies : c'est l'appelant qui décide."""
     decoupe = urllib.parse.urlsplit(url)
-    if decoupe.scheme == "https":
-        contexte = ssl.create_default_context(cafile=os.environ.get("FIDFH_CACERT") or None)
-        connexion = ConnexionPublique(decoupe.hostname, contexte)
-    else:
-        connexion = http.client.HTTPConnection(decoupe.hostname, decoupe.port or 80, timeout=20)
-    chemin = decoupe.path + ("?" + decoupe.query if decoupe.query else "")
-    demande = dict(entetes or {})
+    requete = urllib.request.Request(url, data=corps, method=methode, headers=dict(entetes or {}))
     try:
-        connexion.request(methode, chemin, body=corps, headers=demande)
-        reponse = connexion.getresponse()
-        brut = reponse.read()
-        return reponse.status, {k.lower(): v for k, v in reponse.getheaders()}, brut
-    except ssl.SSLError as erreur:
-        arreter("TLS refusé vers %s (%s) : autorité locale absente du faisceau ?" % (decoupe.hostname, erreur.reason))
+        reponse = OUVREUR.open(requete, timeout=20)
+    except urllib.error.HTTPError as erreur:
+        reponse = erreur  # une réponse comme une autre, une redirection comprise
+    except urllib.error.URLError as erreur:
+        motif = erreur.reason
+        if isinstance(motif, ssl.SSLError):
+            arreter("TLS refusé vers %s : %s (autorité locale absente du faisceau ?)" % (decoupe.hostname, motif.verify_message))
+        arreter("%s injoignable : %s" % (decoupe.hostname, motif))
     except OSError as erreur:
         arreter("%s injoignable : %s" % (decoupe.hostname, erreur))
+    try:
+        brut = reponse.read()
+        return reponse.status, {k.lower(): v for k, v in reponse.headers.items()}, brut
     finally:
-        connexion.close()
+        reponse.close()
 
 
 FORMULAIRE = "application/x-www-form-urlencoded"
@@ -157,10 +206,11 @@ courante = decouverte["authorization_endpoint"] + "?" + urllib.parse.urlencode({
 })
 methode, corps = "GET", None
 code = None
-for _ in range(ETAPES_MAX):
+for etape in range(ETAPES_MAX):
     etat, entetes, brut = ouvrir(courante, methode, corps, {"Content-Type": FORMULAIRE})
     if etat in (301, 302, 303, 307, 308):
         suivante = entetes.get("location", "")
+        tracer("étape %s : %s %s" % (etape + 1, etat, "rappel du client" if suivante.startswith(rappel) else chemin_de(suivante)))
         if suivante.startswith(rappel):
             reponse = urllib.parse.parse_qs(urllib.parse.urlsplit(suivante).query)
             code = (reponse.get("code") or [""])[0]
@@ -176,23 +226,28 @@ for _ in range(ETAPES_MAX):
     # étape sans saisie, comme une confirmation).
     formulaires = re.findall(r"(<form\b.*?</form>)", page, re.S)
     if not formulaires:
-        arreter("page sans formulaire à %s" % urllib.parse.urlsplit(courante).path)
+        arreter("page sans formulaire à %s" % chemin_de(courante))
     formulaire_trouve = next((f for f in formulaires if 'name="username"' in f), formulaires[0])
     action = re.search(r'action="([^"]*)"', formulaire_trouve)
     if not action:
-        arreter("formulaire sans action à %s" % urllib.parse.urlsplit(courante).path)
+        arreter("formulaire sans action à %s" % chemin_de(courante))
     champs = {}
     for balise in re.findall(r"<input\b[^>]*>", formulaire_trouve):
         nom = re.search(r'\bname="([^"]*)"', balise)
         valeur = re.search(r'\bvalue="([^"]*)"', balise)
         if nom:
             champs[html.unescape(nom.group(1))] = html.unescape(valeur.group(1)) if valeur else ""
+    avis = re.search(r'class="kc-feedback-text"[^>]*>(.*?)</', page, re.S)
+    tracer("étape %s : page %s, %s formulaire(s), champs [%s]%s%s" % (
+        etape + 1, chemin_de(courante), len(formulaires), ", ".join(champs),
+        ", envoi vers " + chemin_de(urllib.parse.urljoin(courante, html.unescape(action.group(1)))),
+        ", avis « %s »" % " ".join(avis.group(1).split()) if avis else ""))
     if "username" in champs:
         champs["username"], champs["password"] = "alice", MOT_DE_PASSE
     courante = urllib.parse.urljoin(courante, html.unescape(action.group(1)))
     methode, corps = "POST", formulaire(champs)
 if not code:
-    arreter("connexion non terminée après %s étapes" % ETAPES_MAX)
+    arreter("connexion non terminée après %s étapes (avis ci-dessus)" % ETAPES_MAX)
 
 # --- 2. Jeton d'accès --------------------------------------------------------------
 etat, _, brut = ouvrir(decouverte["token_endpoint"], "POST", formulaire({
