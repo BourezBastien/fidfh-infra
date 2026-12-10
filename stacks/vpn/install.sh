@@ -18,9 +18,10 @@
 # par une autorité locale. Le jeton vient de l'environnement (exporté par
 # role.sh) ou du .env ; il n'est jamais affiché.
 #
-# Aucun secret à l'écran. Reste à faire ensuite, à la main : la première
-# connexion d'un administrateur au tableau de bord NetBird, puis la clé de mise
-# en route et la résolution des noms internes (setup-key.sh).
+# Aucun secret à l'écran. Reste à faire ensuite, à la main, en production : la
+# première connexion d'un administrateur au tableau de bord NetBird, puis la clé
+# de mise en route et la résolution des noms internes (setup-key.sh). En
+# environnement de test, jeton-admin.py puis setup-key.sh le font ici.
 
 set -euo pipefail
 . /opt/fidfh/common/lib.sh
@@ -30,7 +31,7 @@ command -v docker >/dev/null || die "docker est requis dans la VM"
 command -v openssl >/dev/null || die "openssl est requis pour tirer les secrets au hasard"
 command -v curl >/dev/null || die "curl est requis"
 [ -d /opt/fidfh ] || die "/opt/fidfh absent : la pile n'est pas à sa place"
-for fichier in .env.example compose.yaml Caddyfile Corefile management.json.tmpl configure-realm.sh; do
+for fichier in .env.example compose.yaml Caddyfile Corefile management.json.tmpl configure-realm.sh setup-key.sh; do
 	[ -f "$fichier" ] || die "$fichier introuvable dans $(pwd)"
 done
 
@@ -237,6 +238,28 @@ if [ "$(env_get TLS_MODE)" = interne ]; then
 	echo "  racine de l'autorité locale exportée (/opt/fidfh/common/ca-root.crt)"
 fi
 
+# --- Clé de mise en route et noms internes --------------------------------------
+# En environnement de test, personne n'ouvre le tableau de bord : jeton-admin.py
+# en joue le rôle avec le compte de test « alice » (connexion à Keycloak Interne
+# par le chemin public, puis jeton personnel par l'API de gestion), et
+# setup-key.sh crée la clé de mise en route et le groupe de noms internes.
+# En production, un administrateur le fait lui-même, dans son navigateur :
+# voir la fin de ce script. Ce passage vient avant l'export de la racine de
+# l'autorité locale : il joint le proxy de la DMZ en TLS, et le fichier de
+# confiance de la VM contient alors encore le faisceau entier (racine du proxy
+# comprise), pas la seule racine de cette pile.
+# Le script lit lui-même le mot de passe du compte de test dans le .env de la
+# pile (0600, root) : il ne passe par aucune variable ni aucun argument.
+if [ "$FIDFH_ENV" = "test" ]; then
+	etape "Clé de mise en route des postes et noms internes (compte de test, sans navigateur)"
+	jeton=$(env NETBIRD_DOMAIN="$NETBIRD_DOMAIN" KC_ISSUER="$KC_ISSUER" DMZ_PROXY_IP="$DMZ_PROXY_IP" \
+		FIDFH_IP_DMZ="$FIDFH_IP_DMZ" FIDFH_PILE="$PWD" \
+		${FIDFH_CACERT:+FIDFH_CACERT="$FIDFH_CACERT"} python3 jeton-admin.py) ||
+		die "jeton personnel du compte de test non obtenu (jeton-admin.py : voir son message)"
+	NETBIRD_PAT=$jeton bash setup-key.sh
+	unset jeton
+fi
+
 etape "Contrôles"
 # Attendre que chaque service réponde derrière le Caddy, puis comparer le code.
 delai=0
@@ -245,8 +268,14 @@ until [ "$(code_ecouteur /auth/)" != "000" ] && [ "$(code_ecouteur /api/)" != "0
 	[ "$delai" -lt 120 ] || break
 	sleep 5
 done
+# La racine du serveur n'est pas une page : depuis la version 24, la page
+# d'accueil renvoie d'elle-même à la console d'administration, en 302
+# (documentation « Upgrading » de Keycloak, « Changes to the Welcome themes »).
 code=$(code_ecouteur /auth/)
-if [ "$code" = "200" ]; then ok "Keycloak Interne répond sur /auth/ (200)"; else ko "Keycloak Interne sur /auth/ : code $code, 200 attendu"; fi
+case "$code" in
+302) ok "Keycloak Interne répond sur /auth/ (302 : renvoie à sa console d'administration)" ;;
+*) ko "Keycloak Interne sur /auth/ : code $code, 302 attendu (renvoi à la console)" ;;
+esac
 code=$(code_ecouteur /api/)
 case "$code" in 2?? | 3?? | 4??) ok "API de gestion NetBird répond sur /api/ ($code)" ;; *) ko "API de gestion NetBird sur /api/ : code $code" ;; esac
 code=$(code_ecouteur /)
@@ -268,11 +297,15 @@ chmod 600 /opt/fidfh/.secrets-export.env
 ok "4 secrets de clients exportés vers /opt/fidfh/.secrets-export.env (0600)"
 
 ok "pile « vpn » installée : https://${NETBIRD_DOMAIN}"
-echo "Ensuite, à la main :"
-echo "  1. Ouvrir https://${NETBIRD_DOMAIN} et connecter un administrateur : le premier"
-echo "     utilisateur devient administrateur du domaine NetBird."
-echo "  2. Tableau de bord → Settings → Personal access tokens → en créer un (1 jour)."
-echo "  3. NETBIRD_PAT=<jeton> ${PWD}/setup-key.sh   (ou setup-key.sh : il le demande)"
-echo "     → clé de mise en route dans .env (NETBIRD_SETUP_KEY), résolution des noms internes."
-echo "  4. Contrôles complets : ${PWD}/check.sh"
+if [ "$FIDFH_ENV" = "test" ]; then
+	echo "Clé de mise en route et résolution des noms internes : réglées avec le compte de test (jeton-admin.py, setup-key.sh)."
+else
+	echo "Ensuite, à la main :"
+	echo "  1. Ouvrir https://${NETBIRD_DOMAIN} et connecter un administrateur : le premier"
+	echo "     utilisateur devient administrateur du domaine NetBird."
+	echo "  2. Tableau de bord → Settings → Personal access tokens → en créer un (1 jour)."
+	echo "  3. NETBIRD_PAT=<jeton> ${PWD}/setup-key.sh   (ou setup-key.sh : il le demande)"
+	echo "     → clé de mise en route dans .env (NETBIRD_SETUP_KEY), résolution des noms internes."
+fi
+echo "  Contrôles complets : ${PWD}/check.sh"
 fidfh_resume

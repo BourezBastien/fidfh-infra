@@ -107,7 +107,10 @@ conteneur dashboard "running sans"
 conteneur dns "running sans"
 
 echo "== 2. Écouteur du nom public, en direct (${FIDFH_IP_DMZ}:8080)"
-controle "Keycloak Interne sur /auth/" "200" "$(code_ecouteur /auth/)"
+# La racine du serveur n'est pas une page : depuis la version 24, la page
+# d'accueil renvoie d'elle-même à la console d'administration, en 302
+# (documentation « Upgrading » de Keycloak, « Changes to the Welcome themes »).
+controle "Keycloak Interne : /auth/ renvoie à sa console d'administration (302)" "302" "$(code_ecouteur /auth/)"
 controle "Keycloak : redirection de /auth vers /auth/ (308)" "308" "$(code_ecouteur /auth)"
 corps=$(requete_ecouteur "/auth/realms/${REALM}/.well-known/openid-configuration")
 contient "Keycloak : émetteur du realm ${REALM}" \
