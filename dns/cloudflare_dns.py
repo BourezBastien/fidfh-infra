@@ -99,8 +99,14 @@ class Cloudflare:
 	"""L'API de Cloudflare, limitée aux enregistrements d'une zone."""
 
 	def __init__(self, token: str, zone: str, transport=pinned_request):
+		# Un jeton ne contient que des caractères imprimables d'imprimerie. Un
+		# contrôle est posé avant le premier appel : une fin de ligne Windows
+		# dans le fichier du jeton (vue le 2026-12-10) serait sinon recopiée par
+		# le message d'erreur de la bibliothèque HTTP.
 		if not token:
 			raise DnsError("CF_API_TOKEN absent de l'environnement")
+		if not re.fullmatch(r"[\x21-\x7e]+", token):
+			raise DnsError("CF_API_TOKEN : caractère interdit (fin de ligne Windows ou espace dans le fichier du jeton)")
 		if not re.fullmatch(r"[0-9a-f]{32}", zone):
 			raise DnsError("CF_ZONE_ID : identifiant de zone invalide (32 caractères hexadécimaux)")
 		self.zone = zone

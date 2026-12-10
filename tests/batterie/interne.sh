@@ -19,11 +19,15 @@ t_I4() { poste_present && echec I4 "poste de test présent : révocation à écr
 t_I5() { poste_present && echec I5 "poste de test présent : noms internes résolus par le seul DNS NetBird à écrire" || absent I5 "aucun appareil inscrit au VPN de test (route NetBird et poste de test à déployer)"; }
 
 # === Monitoring ===================================================================
+# Les ports de la supervision sont publiés sur l'adresse de sa VM, et non sur
+# sa boucle locale : chaque script dans la VM la relit lui-même.
+
 # prometheus_requete REQUÊTE : valeur d'un scalaire instantané, ou nombre de
 # séries d'un vecteur, que rend l'API de Prometheus depuis sa VM.
 prometheus_requete() {
 	dans_vm_args "$(fidfh_ip monitoring)" "$1" 2>/dev/null <<'PROM' || echo "?"
-curl -s -m 10 --get --data-urlencode "query=$1" http://127.0.0.1:9090/api/v1/query | python3 -c '
+monip=$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+curl -s -m 10 --get --data-urlencode "query=$1" "http://$monip:9090/api/v1/query" | python3 -c '
 import json, sys
 try:
 	d = json.load(sys.stdin)["data"]
@@ -36,12 +40,16 @@ PROM
 
 # alertes_recues : les alertes qu'Alertmanager a reçues (nom et VM, une par ligne).
 alertes_recues() {
-	texte_vm "$(fidfh_ip monitoring)" "curl -s -m 10 http://127.0.0.1:9093/api/v2/alerts | python3 -c 'import json,sys
+	dans_vm "$(fidfh_ip monitoring)" 2>/dev/null <<'ALERTES' || echo "? ?"
+monip=$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+curl -s -m 10 "http://$monip:9093/api/v2/alerts" | python3 -c '
+import json, sys
 try:
 	for a in json.load(sys.stdin):
-		print(a[\"labels\"].get(\"alertname\"), a[\"labels\"].get(\"vm\"))
+		print(a["labels"].get("alertname"), a["labels"].get("vm"))
 except Exception:
-	print(\"? ?\")'"
+	print("? ?")'
+ALERTES
 }
 
 # attendre_alerte NOM VM DÉLAI : l'alerte NOM de la VM est arrivée à Alertmanager
@@ -116,9 +124,17 @@ t_M2() {
 
 t_M3() {
 	local tableaux code
-	tableaux=$(texte_vm "$(fidfh_ip monitoring)" "cd /opt/fidfh/monitoring && c=\$(sed -n 's/^GRAFANA_ADMIN_USER=//p' .env | tail -n 1) && p=\$(sed -n 's/^GRAFANA_ADMIN_PASSWORD=//p' .env | tail -n 1) && curl -s -m 10 -u \"\$c:\$p\" 'http://127.0.0.1:3000/api/search?type=dash-db' | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))'")
+	tableaux=$(dans_vm "$(fidfh_ip monitoring)" 2>/dev/null <<'GRAFANA' | tail -n 1 || echo injoignable
+cd /opt/fidfh/monitoring || exit 1
+compte=$(sed -n 's/^GRAFANA_ADMIN_USER=//p' .env | tail -n 1)
+mdp=$(sed -n 's/^GRAFANA_ADMIN_PASSWORD=//p' .env | tail -n 1)
+monip=$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+curl -s -m 10 -u "$compte:$mdp" "http://$monip:3000/api/search?type=dash-db" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))'
+GRAFANA
+)
 	code=$(code_chemin "https://$(fidfh_fqdn monitoring)/login" --resolve "$(fidfh_fqdn monitoring):443:$(fidfh_ip vpn)")
-	[ "${tableaux:-0}" -ge 2 ] && [ "$code" = 302 ] && ok_test M3 "Grafana : $tableaux tableaux de bord provisionnés, connexion renvoyée vers Keycloak Interne" || echec M3 "tableaux de bord : ${tableaux:-?} (2 attendus au moins), /login → $code"
+	case "$code" in 301 | 302 | 307 | 308) code=renvoi ;; esac
+	[ "${tableaux:-0}" -ge 2 ] && [ "$code" = renvoi ] && ok_test M3 "Grafana : $tableaux tableaux de bord provisionnés, connexion renvoyée vers Keycloak Interne" || echec M3 "tableaux de bord : ${tableaux:-?} (2 attendus au moins), /login → $code"
 }
 
 # Machine arrêtée : l'alerte part d'Alertmanager vers le courriel et Discord.
@@ -163,7 +179,6 @@ cd /opt/fidfh/sfu || exit 1
 docker compose stop >/dev/null 2>&1
 lecture=$(df -B1 --output=size,avail / | tail -n 1)
 fallocate -l $(((${lecture#* } - ${lecture% *} / 10))) /var/tmp/fidfh-disque-plein 2>/dev/null
-df --output=pcent / | tail -n 1
 SOUCCI
 	while [ -z "$conteneur" ] || [ -z "$disque" ]; do
 		[ -z "$conteneur" ] && alertes_recues | grep -qx "ConteneurArrete sfu" && conteneur=1

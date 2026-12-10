@@ -65,9 +65,6 @@ ICI=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 POT_A=/dev/shm/fidfh-batterie-A.json
 POT_B=/dev/shm/fidfh-batterie-B.json
 
-interface_publique=$(ip -o -4 route show default | awk '{print $5; exit}')
-IP_PUBLIQUE=$(ip -o -4 addr show dev "$interface_publique" | awk '{print $4}' | cut -d/ -f1)
-
 JEUX=()
 ARRETS=1
 MODE=tests
@@ -131,18 +128,49 @@ ouverts=$(
 for cible in $1; do
 	hote=${cible%:*}
 	port=${cible#*:}
-	( tcp_ouvert "$hote" "$port" && echo " $cible" ) &
+	( tcp_ouvert "$hote" "$port" && printf ' %s' "$cible" ) &
 done
 wait
 )
 echo "${ouverts:-aucun}"
 PROBE
 }
+# sonde_detour IP ROUTEUR CIBLES : comme sonde, mais en passant par ROUTEUR —
+# un voisin qui aurait une carte dans chaque zone pourrait faire passer le
+# trajet sous le pare-feu de l'hôte. Les routes posées pour l'essai sont retirées.
+sonde_detour() {
+	dans_vm_args "$1" "$2" "$3" 2>/dev/null <<'DETOUR' || echo injoignable
+tcp_ouvert() { timeout 4 bash -c 'exec 3<>/dev/tcp/$1/$2' fidfh "$1" "$2" 2>/dev/null; }
+routeur=$1
+carte=$(ip -o -4 route get "$routeur" | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1); exit}')
+for hote in $(printf '%s\n' $2 | cut -d: -f1 | sort -u); do
+	ip route add "$hote/32" via "$routeur" dev "$carte" 2>/dev/null
+done
+ouverts=$(
+for cible in $2; do
+	hote=${cible%:*}
+	port=${cible#*:}
+	( tcp_ouvert "$hote" "$port" && printf ' %s' "$cible" ) &
+done
+wait
+)
+for hote in $(printf '%s\n' $2 | cut -d: -f1 | sort -u); do
+	ip route del "$hote/32" via "$routeur" dev "$carte" 2>/dev/null
+done
+echo "${ouverts:-aucun}"
+DETOUR
+}
 # code_chemin URL [options curl] : code HTTP, sans suivre les redirections.
-code_chemin() { curl -s -o /dev/null -m 15 "$@" -w '%{http_code}' "$1" || echo 000; }
+code_chemin() {
+	local url=$1
+	shift
+	curl -s -o /dev/null -m 15 "$@" -w '%{http_code}' "$url" || echo 000
+}
 # ou_chemin URL [options curl] : cible de l'en-tête Location.
 ou_chemin() {
-	curl -s -o /dev/null -m 15 -D - "$@" "$1" | awk 'tolower($1) == "location:" { print $2; exit }' | tr -d '\r'
+	local url=$1
+	shift
+	curl -s -o /dev/null -m 15 -D - "$@" "$url" | awk 'tolower($1) == "location:" { print $2; exit }' | tr -d '\r'
 }
 # naviguer ACTION : le jouet de navigateur (connexion.py), qui lit son environnement.
 naviguer() { FIDFH_POT="${FIDFH_POT:-$POT_A}" python3 "$ICI/connexion.py" "$1" 2>&1; }
@@ -175,6 +203,8 @@ effacer_pots() { rm -f "$POT_A" "$POT_B"; }
 # l'administrateur passe par l'entrée standard du conteneur ; la session est
 # effacée ensuite. Dans les arguments, « @secret » prend la valeur d'une ligne
 # de l'entrée standard de SSH (un mot de passe de compte de test), dans l'ordre.
+# L'outil est appelé par son chemin : le shell non interactif du conteneur n'a
+# pas son dossier dans le PATH.
 kcadmin() {
 	local role=$1
 	shift
@@ -193,7 +223,7 @@ for argument in "$@"; do
 		args+=("$argument")
 	fi
 done
-printf '%s\n' "$mdp" | docker compose exec -T keycloak bash -c 'read -r mdp; trap "rm -f /tmp/kcadm.batterie" EXIT; kcadm.sh config credentials --server http://127.0.0.1:8080 --realm master --user "$1" --password "$mdp" --config /tmp/kcadm.batterie >/dev/null 2>&1 || { echo "administration-refusee" >&2; exit 1; }; shift; kcadm.sh "$@" --config /tmp/kcadm.batterie' kcadm-batterie "$compte" "${args[@]}"
+printf '%s\n' "$mdp" | docker compose exec -T keycloak bash -c 'read -r mdp; trap "rm -f /tmp/kcadm.batterie" EXIT; kcadm=/opt/keycloak/bin/kcadm.sh; "$kcadm" config credentials --server http://127.0.0.1:8080 --realm master --user "$1" --password "$mdp" --config /tmp/kcadm.batterie >/dev/null 2>&1 || { echo "administration-refusee" >&2; exit 1; }; shift; "$kcadm" "$@" --config /tmp/kcadm.batterie' kcadm-batterie "$compte" "${args[@]}"
 KC
 }
 # identifiants : les identifiants (un par ligne) que rend une commande.
@@ -218,7 +248,7 @@ t_S1() {
 		etat=$(dans_vm "$(fidfh_ip "$role")" 2>/dev/null <<'VM' || echo injoignable
 periph=$(lsblk -nro PATH,FSTYPE | awk '$2 == "crypto_LUKS" { print $1; exit }')
 [ -n "$periph" ] || { echo "aucun-disque-chiffre"; exit; }
-printf '%s;%s;%s' "$periph" "$(cryptsetup luksDump "$periph" | awk '/^Version:/ { print $2 }')" "$(lsblk -s -nro TYPE / | tr '\n' ' ')"
+printf '%s;%s;%s' "$periph" "$(cryptsetup luksDump "$periph" | awk '/^Version:/ { print $2 }')" "$(lsblk -s -nro TYPE "$(findmnt -nro SOURCE /)" | tr '\n' ' ')"
 VM
 )
 		case "$etat" in
@@ -286,7 +316,7 @@ t_S2() {
 	# Personne n'a saisi de phrase : le volume a été ouvert par Clevis → Tang.
 	etat=$(dans_vm "$(fidfh_ip sfu)" 2>/dev/null <<'VM'
 periph=$(lsblk -nro PATH,FSTYPE | awk '$2 == "crypto_LUKS" { print $1; exit }')
-echo "$(cryptsetup token export "$periph" 2>/dev/null | grep -c '"type": *"clevis"') $(findmnt -nro SOURCE /)"
+echo "$(cryptsetup luksDump "$periph" 2>/dev/null | grep -c ': clevis') $(findmnt -nro SOURCE /)"
 VM
 )
 	case "$etat" in
@@ -389,10 +419,12 @@ VM
 		esac
 	done
 	# lynis : un passage par VM, en parallèle ; ses avertissements comptent.
+	# Le rapport d'un passage « --quiet » est dans /var/log (certains systèmes
+	# le mettent dans /var/lib/lynis).
 	local dossier_lynis avertissements
 	dossier_lynis=$(mktemp -d /dev/shm/fidfh-lynis.XXXXXX)
 	for role in "${ROLES[@]}"; do
-		(texte_vm "$(fidfh_ip "$role")" 'lynis audit system --quick >/dev/null 2>&1; grep -c "^warning\[\]=" /var/lib/lynis/report.dat 2>/dev/null || echo "?"' >"$dossier_lynis/$role") &
+		(texte_vm "$(fidfh_ip "$role")" 'lynis audit system --quick --quiet >/dev/null 2>&1; f=/var/log/lynis-report.dat; [ -f "$f" ] || f=/var/lib/lynis/report.dat; [ -f "$f" ] || { echo "?"; exit; }; grep -c "^warning\[\]=" "$f" || true' >"$dossier_lynis/$role") &
 	done
 	wait
 	for role in "${ROLES[@]}"; do
@@ -454,7 +486,14 @@ t_S9() {
 valide=$(cscli bouncers list -o raw 2>/dev/null | grep -c -E ",validated,|[0-9]{4}-[0-9]{2}-[0-9]{2}T" || true)
 cscli decisions add --ip 203.0.113.10 --duration 4h >/dev/null 2>&1 || { echo "$valide decision-refusee"; exit; }
 avant=$(cscli decisions list -o raw 2>/dev/null | grep -c 203.0.113.10 || true)
-parefeu=$(nft list ruleset 2>/dev/null | grep -c 203.0.113.10 || true)
+# Le bouncer relaie les décisions à son rythme (toutes les dix secondes).
+parefeu=0
+n=0
+while [ "$parefeu" = 0 ] && [ "$n" -lt 9 ]; do
+	parefeu=$(nft list ruleset 2>/dev/null | grep -c 203.0.113.10 || true)
+	n=$((n + 1))
+	[ "$parefeu" -ge 1 ] || sleep 5
+done
 cscli decisions delete --ip 203.0.113.10 >/dev/null 2>&1
 apres=$(cscli decisions list -o raw 2>/dev/null | grep -c 203.0.113.10 || true)
 echo "$valide $avant $parefeu $apres"; true')
@@ -483,13 +522,9 @@ t_R1() {
 }
 
 t_R2() {
-	local app code mauvais=""
-	for app in id extranet formations chat visio; do
-		code=$(code_chemin "https://$(fidfh_fqdn "$app")/" --resolve "$(fidfh_fqdn "$app"):443:$IP_PUBLIQUE")
-		[ "$code" = 403 ] || mauvais="$mauvais $app($code)"
-	done
-	if [ -z "$mauvais" ]; then ok_test R2 "accès direct à l'adresse IP avec le nom falsifié : refusé (403) sur les 5 noms servis par Cloudflare"
-	else echec R2 "$mauvais"; fi
+	# Depuis l'hôte, l'adresse publique est celle de l'hôte lui-même : la
+	# traduction vers la DMZ ne s'applique qu'au trafic arrivant de l'extérieur.
+	manuel R2 "le nom falsifié sur l'adresse IP se joue du poste, hors de l'hôte : bash tests/batterie/depuis-le-poste.sh"
 }
 
 # cibles_interdites : ce qu'une VM de la DMZ ne doit pas atteindre (interne,
@@ -511,8 +546,15 @@ t_R3() {
 		aucun) ;;
 		*) mauvais="$mauvais $source →$ouverts" ;;
 		esac
+		# Par le voisin qui a une carte dans chaque zone (la VM du VPN) : ce
+		# trajet ne passe pas par le pare-feu de l'hôte.
+		ouverts=$(sonde_detour "$(fidfh_ip "$source")" "$(fidfh_ip vpn-dmz)" "$(cibles_interdites)")
+		case "$ouverts" in
+		aucun) ;;
+		*) mauvais="$mauvais $source ⤳$ouverts" ;;
+		esac
 	done
-	if [ -z "$mauvais" ]; then ok_test R3 "depuis les 5 VM de la DMZ : aucun port de l'interne, de la supervision, ni SSH ou console de l'hôte n'est atteignable"
+	if [ -z "$mauvais" ]; then ok_test R3 "depuis les 5 VM de la DMZ : aucun port de l'interne, de la supervision, ni SSH ou console de l'hôte n'est atteignable, en direct comme par la VM du VPN"
 	else echec R3 "atteignables :$mauvais"; fi
 }
 
@@ -544,38 +586,48 @@ t_R4() {
 	else echec R4 "$mauvais"; fi
 }
 
-# t_R5 : la zone publique vaut le fichier des noms de l'environnement. Le
-# jeton Cloudflare, s'il est posé sur l'hôte, est lu par le script DNS dans un
-# sous-shell : il ne s'affiche pas et ne passe par aucun argument.
+# t_R5 : la zone publique vaut le fichier des noms de l'environnement, sans
+# coquille ni nom interne. Le jeton Cloudflare, posé sur l'hôte, est lu dans un
+# sous-shell (ses fins de ligne Windows sont retirées) : il ne s'affiche pas et
+# ne passe par aucun argument. Une erreur est dite par son seul type — jamais
+# par un message qui le recopierait.
 t_R5() {
-	local rapport resolus
+	local rapport resolus fichier_env="$SECRETS_DIR/cloudflare.env"
+	if [ ! -f "$fichier_env" ]; then
+		echec R5 "jeton Cloudflare absent de l'hôte ($fichier_env) : zone non contrôlée"
+		return
+	fi
 	rapport=$(
-		cd dns
-		if [ -f "$SECRETS_DIR/cloudflare.env" ]; then
-			set -a
-			. "$SECRETS_DIR/cloudflare.env"
-			set +a
-			python3 -I - "$FIDFH_ENV" <<'PY'
+		CF_API_TOKEN=$(tr -d '\r' <"$fichier_env" | sed -n 's/^CF_API_TOKEN=//p' | tail -n 1)
+		export CF_API_TOKEN
+		python3 - "$FIDFH_ENV" <<'PY' 2>/dev/null
 import os, sys
-sys.path.insert(0, ".")
-import cloudflare_dns as c
+sys.path.insert(0, "dns")
+try:
+	import cloudflare_dns as c
 
-env = sys.argv[1]
-api = c.Cloudflare(os.environ.get("CF_API_TOKEN", ""), os.environ.get("CF_ZONE_ID", getattr(c, "DEFAULT_ZONE", "")))
-zone = api.records()
-plan = c.compare(zone, c.load_records(f"records.{env}.json"))
-noms = {r["name"].lower().rstrip(".") for r in zone}
-sans_objet = sorted(n for n in noms if n.endswith(".sidfh.org") or n == "formation.fidfh.org")
-internes = [n for n in ("intranet", "suite", "monitoring") if f"test-{n}.fidfh.org" in noms]
-if plan.get("create") or plan.get("update") or plan.get("duplicate") or sans_objet or internes:
-	print(f"zone à créer {len(plan.get('create', []))}, à mettre à jour {len(plan.get('update', []))}, doublons {len(plan.get('duplicate', []))} ; noms sans objet {sans_objet} ; noms internes publiés {internes}")
-else:
-	print("conforme")
+	env = sys.argv[1]
+	api = c.Cloudflare(os.environ.get("CF_API_TOKEN", ""), os.environ.get("CF_ZONE_ID", c.DEFAULT_ZONE))
+	zone = api.records()
+	plan = c.compare(zone, c.load_records(f"dns/records.{env}.json"))
+	noms = {r["name"].lower().rstrip(".") for r in zone}
+	sans_objet = sorted(n for n in noms if n.endswith(".sidfh.org") or n == "formation.fidfh.org")
+	prefixe = "test-" if env == "test" else ""
+	internes = [n for n in ("intranet", "suite", "monitoring") if f"{prefixe}{n}.fidfh.org" in noms]
+	# Les noms de l'ancienne infrastructure partent au basculement en production.
+	if env == "prod":
+		sans_objet += sorted(n for n in noms if n in ("lms.fidfh.org", "drupal.fidfh.org"))
+	if plan["create"] or plan["update"] or plan["duplicate"] or sans_objet or internes:
+		print("zone différente du fichier : "
+			f"{len(plan['create'])} à créer, {len(plan['update'])} à mettre à jour, {len(plan['duplicate'])} doublons ; "
+			f"noms sans objet {sans_objet} ; noms internes publiés {internes}")
+	else:
+		print("conforme")
+except Exception as erreur:
+	print(f"API Cloudflare : {type(erreur).__name__}")
 PY
-		else
-			echo "jeton Cloudflare absent de l'hôte ($SECRETS_DIR/cloudflare.env)"
-		fi
-	) || rapport="API Cloudflare injoignable ou jeton refusé"
+	)
+	[ -n "$rapport" ] || rapport="API Cloudflare : aucune réponse"
 	resolus=$(for role in intranet suite monitoring; do getent hosts "$(fidfh_fqdn "$role")" | wc -l; done | awk '{s += $1} END {print s + 0}')
 	if [ "$rapport" = conforme ] && [ "$resolus" = 0 ]; then
 		ok_test R5 "zone Cloudflare conforme au fichier des noms $FIDFH_ENV (formations seul, aucune coquille), aucun nom interne résolu publiquement"
@@ -585,25 +637,33 @@ PY
 }
 
 t_R6() {
-	local app code mauvais=""
+	local app code mauvais="" proxy
+	proxy=$(fidfh_ip proxy)
+	# Noms servis par Cloudflare : la redirection vient de son bord.
 	for app in id extranet formations chat; do
 		code=$(code_chemin "http://$(fidfh_fqdn "$app")/")
 		[ "$code" = 301 ] || mauvais="$mauvais $app(http→$code)"
 	done
+	# Noms à enregistrement direct : servis par l'inverseur de la DMZ, joint ici
+	# par son adresse (depuis l'hôte, le nom public désigne l'hôte lui-même).
 	for app in sfu vpn; do
-		code=$(code_chemin "http://$(fidfh_fqdn "$app")/")
+		code=$(code_chemin "http://$(fidfh_fqdn "$app")/" --resolve "$(fidfh_fqdn "$app"):80:$proxy")
 		case "$code" in 301 | 302 | 307 | 308) ;; *) mauvais="$mauvais $app(http→$code)" ;; esac
 	done
-	for app in id vpn; do
-		curl -s -o /dev/null -m 10 --tls-max 1.1 "https://$(fidfh_fqdn "$app")/" && mauvais="$mauvais $app(TLS 1.1 accepté)"
-		code=$(code_chemin "https://$(fidfh_fqdn "$app")/" --tlsv1.2 --tls-max 1.2)
-		case "$code" in 2?? | 3?? | 4??) ;; *) mauvais="$mauvais $app(TLS 1.2 → $code)" ;; esac
-	done
+	# TLS 1.1 refusé et 1.2 accepté : au bord de Cloudflare (id) et à
+	# l'inverseur de la DMZ (vpn).
+	curl -s -o /dev/null -m 10 --tls-max 1.1 "https://$(fidfh_fqdn id)/" && mauvais="$mauvais id(TLS 1.1 accepté)"
+	code=$(code_chemin "https://$(fidfh_fqdn id)/" --tlsv1.2 --tls-max 1.2)
+	case "$code" in 2?? | 3?? | 4??) ;; *) mauvais="$mauvais id(TLS 1.2 → $code)" ;; esac
+	curl -s -o /dev/null -m 10 --tls-max 1.1 --resolve "$(fidfh_fqdn vpn):443:$proxy" "https://$(fidfh_fqdn vpn)/" && mauvais="$mauvais vpn(TLS 1.1 accepté)"
+	code=$(code_chemin "https://$(fidfh_fqdn vpn)/" --tlsv1.2 --tls-max 1.2 --resolve "$(fidfh_fqdn vpn):443:$proxy")
+	case "$code" in 2?? | 3?? | 4??) ;; *) mauvais="$mauvais vpn(TLS 1.2 → $code)" ;; esac
+	# Les consoles d'administration, hors VPN : par Cloudflare, et depuis la DMZ.
 	code=$(code_chemin "https://$(fidfh_fqdn id)/admin/realms/fidfh-public/")
 	if [ "$code" != 403 ]; then mauvais="$mauvais console Publique(hors VPN→$code)"; fi
-	code=$(code_chemin "https://$(fidfh_fqdn id)/admin/" --resolve "$(fidfh_fqdn id):443:$(fidfh_ip proxy)")
+	code=$(code_chemin "https://$(fidfh_fqdn id)/admin/" --resolve "$(fidfh_fqdn id):443:$proxy")
 	if [ "$code" != 403 ]; then mauvais="$mauvais console Publique(depuis la DMZ→$code)"; fi
-	code=$(code_chemin "https://$(fidfh_fqdn vpn)/auth/admin/" --resolve "$(fidfh_fqdn vpn):443:$(fidfh_ip vpn-dmz)")
+	code=$(code_chemin "https://$(fidfh_fqdn vpn)/auth/admin/" --resolve "$(fidfh_fqdn vpn):443:$proxy")
 	if [ "$code" != 403 ]; then mauvais="$mauvais console Interne(depuis la DMZ→$code)"; fi
 	if [ -z "$mauvais" ]; then ok_test R6 "HTTP renvoyé vers HTTPS sur les 7 noms, TLS 1.1 refusé et 1.2 accepté (Cloudflare et Caddy), consoles Keycloak refusées hors VPN"
 	else echec R6 "$mauvais"; fi

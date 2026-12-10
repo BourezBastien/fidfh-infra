@@ -52,6 +52,15 @@ t_A4() {
 	ok_test A4 "intranet et suite : renvoyés vers Keycloak Interne ; visio : renvoyée vers Keycloak Public"
 }
 
+# connecte_extranet POT : la session porte-t-elle un compte de l'extranet ? Un
+# visiteur connecté qui demande une page de compte reste sur le site ; sans
+# session, il en part vers Keycloak.
+connecte_extranet() {
+	local r
+	r=$(demande "$1" "https://$(fidfh_fqdn extranet)/user" FIDFH_SUIVRE=non)
+	[[ "$r" == *'"code": 30'* && "$r" == *'"location_hote": "'"$(fidfh_fqdn extranet)"'"'* ]]
+}
+
 t_A5() {
 	local mdp r mauvais=""
 	mdp=$(mot_de_passe_test keycloak)
@@ -67,9 +76,8 @@ t_A5() {
 	connecte_comme "$POT_A" "$(fidfh_fqdn chat)" alice@fidfh.org || mauvais="$mauvais chat(sans session)"
 	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn extranet)/" alice "$mdp")
 	[[ "$r" == *'"saisies": 0'* && "$r" == *'"hote": "'"$(fidfh_fqdn extranet)"'"'* ]] || mauvais="$mauvais extranet(${r:0:200})"
-	# extranet : un visiteur connecté qui demande la page de connexion est
-	# renvoyé vers l'accueil.
-	[[ "$(demande "$POT_A" "https://$(fidfh_fqdn extranet)/user/login" FIDFH_SUIVRE=non)" == *'"location_chemin": "/"'* ]] || mauvais="$mauvais extranet(sans session)"
+	# extranet : un visiteur connecté qui demande une page de compte reste sur le site.
+	connecte_extranet "$POT_A" || mauvais="$mauvais extranet(sans session)"
 	effacer_pots
 	[ -z "$mauvais" ] && ok_test A5 "alice : une seule saisie ouvre formations (retour à la page demandée), puis chat et extranet (session unique)" || echec A5 "$mauvais"
 }
@@ -181,7 +189,7 @@ t_A8() {
 	connecte_comme "$POT_A" "$(fidfh_fqdn chat)" "$nom@fidfh.org" && mauvais="$mauvais chat(session ouverte)"
 	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn extranet)/" "$nom" "$mdp_bob")
 	[[ "$r" == *'"code": 403'* ]] || mauvais="$mauvais extranet(${r:0:160})"
-	[[ "$(demande "$POT_A" "https://$(fidfh_fqdn extranet)/user/login" FIDFH_SUIVRE=non)" == *'"location_chemin": "/"'* ]] && mauvais="$mauvais extranet(session ouverte)"
+	connecte_extranet "$POT_A" && mauvais="$mauvais extranet(session ouverte)"
 	effacer_pots
 	unset mdp_bob
 	[ -n "$uid" ] && kcadmin keycloak delete "users/$uid" -r "$REALM_PUBLIC" >/dev/null
