@@ -267,14 +267,15 @@ CONF
 	done
 	# Les VM ne joignent l'hôte que pour Tang (déverrouillage de leurs disques)
 	# et, pendant leur fabrication, pour le service du préseed de la fabrique
-	# (un port par numéro de VM, 10101 à 10299). Ni SSH, ni la console : une
-	# machine compromise de la DMZ n'atteint pas l'hôte (vu le 2026-12-10 : les
-	# deux réseaux étaient admis sans réserve, SSH et console compris).
-	cat >> "$FIREWALL" <<CONF
+# (un port par numéro de VM, 10101 à 10299 ; une plage s'écrit « 10100:10300 »,
+# le tiret est refusé — vu au premier armement). Ni SSH, ni la console : une
+# machine compromise de la DMZ n'atteint pas l'hôte (vu le 2026-12-10 : les
+# deux réseaux étaient admis sans réserve, SSH et console compris).
+cat >> "$FIREWALL" <<CONF
 IN ACCEPT -source 10.10.0.0/24 -p tcp -dport 80
 IN ACCEPT -source 10.30.0.0/24 -p tcp -dport 80
-IN ACCEPT -source 10.10.0.0/24 -p tcp -dport 10100-10300
-IN ACCEPT -source 10.30.0.0/24 -p tcp -dport 10100-10300
+IN ACCEPT -source 10.10.0.0/24 -p tcp -dport 10100:10300
+IN ACCEPT -source 10.30.0.0/24 -p tcp -dport 10100:10300
 IN ACCEPT -p icmp
 CONF
 }
