@@ -30,7 +30,10 @@
 # management/server/http/handlers et shared/management/http/api/types.gen.go) :
 #   Authorization: Token <jeton personnel>
 #   GET, POST  /api/setup-keys        {name, type, expires_in en secondes, usage_limit, auto_groups}
+#   GET        /api/groups?name=…     [{id, name, …}]
 #   GET, POST  /api/dns/nameservers   {name, nameservers[{ip, ns_type, port}], domains, groups, primary, enabled, …}
+#              « groups » : identifiants (pas noms) des groupes de pairs qui
+#              reçoivent ces serveurs de noms (nameserver.go, validateGroups)
 
 set -euo pipefail
 . /opt/fidfh/common/lib.sh
@@ -114,16 +117,41 @@ else
 	ok "NETBIRD_SETUP_KEY écrit dans .env (non affiché)"
 fi
 
+# id_par_nom NOM : dans le JSON lu sur l'entrée (une liste d'objets, ou un
+# seul), l'identifiant de l'objet portant ce nom ; rien s'il n'y est pas.
+id_par_nom() {
+	python3 -c '
+import json, sys
+try:
+	objets = json.load(sys.stdin)
+except ValueError:
+	sys.exit(3)
+if isinstance(objets, dict):
+	objets = [objets]
+for objet in objets:
+	if objet.get("name") == sys.argv[1] and objet.get("id"):
+		print(objet["id"])
+		break
+' "$1"
+}
+
 etape "Résolution des noms internes (groupe de serveurs de noms « ${NOM_GROUPE} »)"
-corps=$(printf '{"name":"%s","description":"Noms internes FIDFH : resolveur de la pile vpn","nameservers":[{"ip":"%s","ns_type":"udp","port":53}],"domains":["%s","%s","%s"],"match_domains":["%s","%s","%s"],"groups":["All"],"primary":false,"enabled":true,"search_domains_enabled":false}' \
+# L'API distribue un groupe de serveurs de noms aux groupes de pairs désignés
+# par leur identifiant, jamais par leur nom : « All » y est refusé (« group id
+# all not found », vu au rodage). L'identifiant du groupe de tous les pairs est
+# donc lu dans l'annuaire des groupes.
+GROUPE_TOUS=All
+appeler GET "/groups?name=${GROUPE_TOUS}"
+[ "$API_CODE" = "200" ] || die "lecture du groupe « ${GROUPE_TOUS} » : code ${API_CODE}"
+id_tous=$(id_par_nom "$GROUPE_TOUS" <<< "$RETOUR") || die "réponse illisible de l API (groups)"
+[ -n "$id_tous" ] || die "aucun groupe « ${GROUPE_TOUS} » dans le domaine NetBird : indiquer ici le groupe qui rassemble tous les pairs"
+corps=$(printf '{"name":"%s","description":"Noms internes FIDFH : resolveur de la pile vpn","nameservers":[{"ip":"%s","ns_type":"udp","port":53}],"domains":["%s","%s","%s"],"groups":["%s"],"primary":false,"enabled":true,"search_domains_enabled":false}' \
 	"$NOM_GROUPE" "$FIDFH_IP" \
-	"$(env_get FIDFH_FQDN_INTRANET)" "$(env_get FIDFH_FQDN_SUITE)" "$(env_get FIDFH_FQDN_MONITORING)" \
-	"$(env_get FIDFH_FQDN_INTRANET)" "$(env_get FIDFH_FQDN_SUITE)" "$(env_get FIDFH_FQDN_MONITORING)")
+	"$(env_get FIDFH_FQDN_INTRANET)" "$(env_get FIDFH_FQDN_SUITE)" "$(env_get FIDFH_FQDN_MONITORING)" "$id_tous")
 appeler GET /dns/nameservers
 [ "$API_CODE" = "200" ] || die "lecture des groupes de serveurs de noms : code ${API_CODE}"
-if /usr/bin/grep -q "\"name\":\"${NOM_GROUPE}\"" <<< "$RETOUR"; then
-	identifiant=$(printf '%s' "$RETOUR" | sed -n "s/.*{\"id\":\"\([^\"]*\)\",\"name\":\"${NOM_GROUPE}\".*/\1/p")
-	[ -n "$identifiant" ] || die "groupe « ${NOM_GROUPE} » trouvé sans identifiant : le supprimer dans le tableau de bord (Networking → DNS), puis relancer"
+identifiant=$(id_par_nom "$NOM_GROUPE" <<< "$RETOUR") || die "réponse illisible de l API (dns/nameservers)"
+if [ -n "$identifiant" ]; then
 	appeler PUT "/dns/nameservers/${identifiant}" "$corps"
 	[ "$API_CODE" = "200" ] || die "mise à jour du groupe : code ${API_CODE} — ${RETOUR}"
 	ok "groupe remis aux valeurs attendues (tous les pairs, trois noms internes)"
