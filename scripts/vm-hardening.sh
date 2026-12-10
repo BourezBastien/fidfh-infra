@@ -71,6 +71,14 @@ apt_attendre update -qq
 apt_attendre install -y -qq nftables fail2ban unattended-upgrades auditd lynis \
 	prometheus-node-exporter >/dev/null
 
+# openipmi (recommandé par les collecteurs de node_exporter, via ipmitool) n'a
+# aucun matériel à piloter dans une VM : son service échoue au démarrage et met
+# le système en « degraded ». Masqué, il ne démarre plus.
+if systemctl list-unit-files openipmi.service >/dev/null 2>&1; then
+	systemctl disable --now openipmi.service >/dev/null 2>&1 || true
+	systemctl mask openipmi.service >/dev/null 2>&1 || true
+fi
+
 etape "sysctl (/etc/sysctl.d/60-fidfh.conf)"
 cat > /etc/sysctl.d/60-fidfh.conf <<'CONF'
 # Filtre inverse en mode souple (2), pas strict : les ponts de Docker et la

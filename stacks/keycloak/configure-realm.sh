@@ -194,7 +194,11 @@ if [ -n "${KEYCLOAK_TEST_USERNAME:-}" ]; then
 		echo "utilisateur de test $utilisateur : existe"
 	fi
 	[ -n "$uuid" ] || die "utilisateur $utilisateur introuvable après son écriture"
-	kc set-password -r "$KEYCLOAK_REALM" --username "$utilisateur" --password "$KEYCLOAK_TEST_PASSWORD" >/dev/null
+	# L'option de set-password est « --new-password » (Admin CLI, « Resetting a
+	# user's password »). Avec « --password », inconnue de cette commande, kcadm
+	# réclame le mot de passe à la console et s'arrête : « Console is not active,
+	# but password is required ».
+	kc set-password -r "$KEYCLOAK_REALM" --username "$utilisateur" --new-password "$KEYCLOAK_TEST_PASSWORD" >/dev/null
 	for chemin in ${KEYCLOAK_TEST_GROUPS:-}; do
 		id=$(groupe_id "${chemin#/}")
 		[ -n "$id" ] || die "groupe $chemin introuvable"

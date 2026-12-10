@@ -94,12 +94,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Point de contrôle « ready » sur le port d'administration 9000. Il est
+    # servi sous le chemin relatif de l'instance (/auth/health/ready) : sans
+    # lui, 404 et conteneur déclaré malsain.
     healthcheck:
       test:
         - CMD-SHELL
         - >-
           /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000 &&
-          printf "GET /health/ready HTTP/1.0\r\n\r\n" >&3 && grep -q "200 OK" <&3'
+          printf "GET ${KC_HTTP_RELATIVE_PATH}/health/ready HTTP/1.0\r\n\r\n" >&3 && grep -q "200 OK" <&3'
       start_period: 90s
       interval: 10s
       timeout: 5s
