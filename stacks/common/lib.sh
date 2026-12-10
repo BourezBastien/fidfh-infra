@@ -89,10 +89,12 @@ fidfh_ip() {
 	esac
 }
 
-# Rôle → dossier de la pile (stacks/). L'intranet réutilise la pile Drupal.
+# Rôle → dossier de la pile (stacks/). L'intranet réutilise la pile Drupal,
+# la Suite interne la pile Frappe.
 fidfh_stack() {
 	case "$1" in
 	drupal-int) echo "drupal" ;;
+	frappe-int) echo "frappe" ;;
 	*) echo "$1" ;;
 	esac
 }

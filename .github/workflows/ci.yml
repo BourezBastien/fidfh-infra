@@ -10,12 +10,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Récupérer le dépôt
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: shellcheck des scripts
         run: |
-          { find scripts stacks images -name '*.sh' -print0; find . -maxdepth 1 -name '*.sh' -print0; } |
+          { find scripts stacks images tests -name '*.sh' -print0; find . -maxdepth 1 -name '*.sh' -print0; } |
             xargs -0 shellcheck --severity=warning
+
+      - name: Chaque rôle a sa pile et sa commande
+        run: bash tests/piles/controle.sh
 
       - name: Fichiers Compose sans clé en double
         run: python3 tests/compose-yaml/controle.py
