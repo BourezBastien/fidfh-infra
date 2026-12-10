@@ -9,8 +9,16 @@
 # Aucun secret ici : les secrets sont tirés au hasard dans la VM et restent
 # dans le .env de la pile (0600, sur disque chiffré).
 
-set -euo pipefail
+set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
+
+# Une commande qui échoue arrête le script (set -e). Sans piège ERR, l'arrêt
+# est muet : le journal s'arrête sans dire où (vu au rodage : un script de
+# pile s'arrêtait sur une commande sans message, et son appelant aussi). Avec
+# -E, le piège entre dans les fonctions et les sous-shells : la dernière ligne
+# du journal dit le fichier, la ligne et le rôle. role.sh pose le sien, qui
+# dit aussi où chercher, après avoir lu cette bibliothèque.
+trap 'echo "ARRÊT : commande en échec (${BASH_SOURCE[0]}:${LINENO}, code $?) — ${FIDFH_ROLE:-pile}/${FIDFH_ENV:-test} n est pas à jour" >&2' ERR
 
 die() { echo "ERREUR : $*" >&2; exit 1; }
 etape() { echo "== $*"; }

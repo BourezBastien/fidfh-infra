@@ -223,8 +223,10 @@ done
 echo "==> $SSO_APP : ${#SSO_HOOKS[@]} hooks présents"
 
 # --- 5. rôle issu du groupe de test -----------------------------------------
-
-if [[ "$SSO_ROLE_PROFILES" == *"$(json_str "$DEMO_ROLE_PROFILE")"* ]]; then
+# Uniquement là où lms est installé : le rôle « LMS Student » vient de lui.
+# Ailleurs (chat, visio), Frappe refuse le Role Profile (« Could not find
+# Row #1: Role: LMS Student ») — vu au rodage, sur le site chat.
+if [[ " ${APPS[*]} " == *" lms "* && "$SSO_ROLE_PROFILES" == *"$(json_str "$DEMO_ROLE_PROFILE")"* ]]; then
 	EXISTS=$(dc exec -T backend bench --site "$SITE" execute frappe.db.exists \
 		--kwargs '{"dt": "Role Profile", "dn": "'"$DEMO_ROLE_PROFILE"'"}' | tail -n 1)
 	[ -n "$EXISTS" ] ||

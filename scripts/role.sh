@@ -23,7 +23,9 @@
 # (son .env, 0600, disque chiffré), et les secrets partagés transitent de
 # l'hôte à la VM par SSH, sans passer par une sortie.
 
-set -euo pipefail
+# -E : le piège ERR entre dans les fonctions (vm_ssh) et les sous-shells. Sans
+# lui, un appel qui échoue dans une fonction arrête le script sans le dire.
+set -Eeuo pipefail
 
 [ "$(id -u)" = 0 ] || { echo "erreur : à lancer en root sur l'hôte Proxmox" >&2; exit 1; }
 die() { echo "erreur : $*" >&2; exit 1; }
