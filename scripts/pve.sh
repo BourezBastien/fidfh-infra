@@ -140,8 +140,13 @@ section_tang() {
 		chmod 600 "$FIDFH_DIR/tang-keys-backup.tar" 2>/dev/null || true
 		echo "  clés Tang sauvegardées dans $FIDFH_DIR/tang-keys-backup.tar"
 	fi
+	# Dix secondes entre le démarrage de l'hôte et celui de sa première VM
+	# (documentation Proxmox, « Configure the Startup Delay ») : le temps que
+	# le réseau et Tang soient prêts, eux dont dépend le déverrouillage.
+	pvenode config set --startall-onboot-delay 10 >/dev/null
 	echo "  tangd actif sur le port 80 (joignable des bridges 10.10.0.1 et 10.30.0.1 ;"
-	echo "  l'entrant public 80 part en DNAT vers la DMZ avant d'atteindre l'hôte)"
+	echo "  l'entrant public 80 part en DNAT vers la DMZ avant d'atteindre l'hôte ;"
+	echo "  les VM démarrent seules, dix secondes après l'hôte)"
 }
 
 section_fail2ban() {
@@ -211,11 +216,29 @@ section_crowdsec() {
 	echo "  à iptables_chains du bouncer (fait par le durcissement de chaque VM)"
 }
 
+# adresses_vpn : adresse interne de la VM du VPN de chaque environnement. Les
+# pairs du VPN y sont masqués : c'est elle qui joint SSH et la console.
+adresses_vpn() {
+	local lib environnement
+	lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../stacks/common" && pwd)/lib.sh"
+	[ -r "$lib" ] || return 0
+	for environnement in test prod; do
+		(
+			export FIDFH_ENV=$environnement
+			set +e
+			# shellcheck disable=SC1090
+			. "$lib"
+			fidfh_ip vpn
+		) 2>/dev/null || true
+	done
+}
+
 write_firewall_rules() {
 	# Écrit les règles avec le pare-feu désactivé : l'armement ne se fait
 	# qu'après la validation de compilation. Paramètres standards seuls :
 	# -comment avec guillemets et espaces fait échouer le parseur (vu le
 	# 2026-12-09, cinq règles rejetées d'un coup).
+	local vpn
 	cat > "$FIREWALL" <<CONF
 # FIDFH v2 — pare-feu de l'hôte. Géré par scripts/pve.sh, ne pas éditer à la main.
 # policy_in DROP : l'hôte n'accepte que ce qui est listé. Les VM ne sont pas
@@ -228,10 +251,27 @@ policy_out: ACCEPT
 log_ratelimit: enable=1,rate=3/second,burst=5
 
 [RULES]
+# Administration : SSH et console, depuis l'adresse d'administration fixe.
 IN SSH(ACCEPT) -source $ADMIN_IP/32
-IN ACCEPT -source 10.10.0.0/24
-IN ACCEPT -source 10.30.0.0/24
 IN ACCEPT -source $ADMIN_IP/32 -p tcp -dport 8006
+CONF
+	# … et par le VPN, pour ses pairs.
+	for vpn in $(adresses_vpn); do
+		cat >> "$FIREWALL" <<CONF
+IN SSH(ACCEPT) -source $vpn/32
+IN ACCEPT -source $vpn/32 -p tcp -dport 8006
+CONF
+	done
+	# Les VM ne joignent l'hôte que pour Tang (déverrouillage de leurs disques)
+	# et, pendant leur fabrication, pour le service du préseed de la fabrique
+	# (un port par numéro de VM, 10101 à 10299). Ni SSH, ni la console : une
+	# machine compromise de la DMZ n'atteint pas l'hôte (vu le 2026-12-10 : les
+	# deux réseaux étaient admis sans réserve, SSH et console compris).
+	cat >> "$FIREWALL" <<CONF
+IN ACCEPT -source 10.10.0.0/24 -p tcp -dport 80
+IN ACCEPT -source 10.30.0.0/24 -p tcp -dport 80
+IN ACCEPT -source 10.10.0.0/24 -p tcp -dport 10100-10300
+IN ACCEPT -source 10.30.0.0/24 -p tcp -dport 10100-10300
 IN ACCEPT -p icmp
 CONF
 }
@@ -264,8 +304,9 @@ section_parefeu() {
 	etat_fw=$(pve-firewall status 2>/dev/null || true)
 	/usr/bin/grep -q enabled <<< "$etat_fw" || die "le pare-feu PVE reste désactivé"
 	arm_disarm_timer
-	echo "  règles posées et compilées : SSH et 8006 depuis $ADMIN_IP, tout depuis"
-	echo "  10.10.0.0/24 et 10.30.0.0/24, icmp ; retour arrière armé ${FIDFH_ARM_MIN:-3} min"
+	echo "  règles posées et compilées : SSH et 8006 depuis $ADMIN_IP et depuis la VM du"
+	echo "  VPN ($(adresses_vpn | tr '\n' ' ')), Tang et la fabrique depuis les réseaux des VM, icmp ;"
+	echo "  retour arrière armé ${FIDFH_ARM_MIN:-3} min"
 }
 
 section_parefeu_confirme() {
