@@ -51,20 +51,23 @@ fidfh_params() {
 	case "$1-$FIDFH_ENV" in
 	proxy-test) echo "101 test-proxy vmbr2 10.30.0.101 2 1024 8" ;;
 	keycloak-test) echo "102 test-keycloak vmbr2 10.30.0.102 2 2048 8" ;;
-	frappe-test) echo "103 test-frappe vmbr2 10.30.0.103 4 4096 16" ;;
+	# L'image Frappe pèse une dizaine de Gio, et une mise à jour en tient deux
+	# le temps de la bascule : ces deux VM ont le disque le plus large. Il est
+	# alloué à l'usage (qcow2) et grandit sur place si la table le dit.
+	frappe-test) echo "103 test-frappe vmbr2 10.30.0.103 4 4096 64" ;;
 	drupal-test) echo "104 test-drupal vmbr2 10.30.0.104 2 2048 12" ;;
 	sfu-test) echo "105 test-sfu vmbr2 10.30.0.105 2 2048 8" ;;
 	vpn-test) echo "201 test-vpn vmbr1 10.10.0.201 2 2048 10" ;;
-	frappe-int-test) echo "202 test-frappe-int vmbr1 10.10.0.202 4 4096 16" ;;
+	frappe-int-test) echo "202 test-frappe-int vmbr1 10.10.0.202 4 4096 64" ;;
 	drupal-int-test) echo "203 test-drupal-int vmbr1 10.10.0.203 2 2048 12" ;;
 	monitoring-test) echo "204 test-monitoring vmbr1 10.10.0.204 2 2048 16" ;;
 	proxy-prod) echo "110 dmz-proxy vmbr2 10.30.0.2 2 2048 8" ;;
 	keycloak-prod) echo "111 dmz-keycloak vmbr2 10.30.0.10 2 2048 8" ;;
-	frappe-prod) echo "112 dmz-frappe vmbr2 10.30.0.20 4 4096 32" ;;
+	frappe-prod) echo "112 dmz-frappe vmbr2 10.30.0.20 4 4096 64" ;;
 	drupal-prod) echo "113 dmz-drupal vmbr2 10.30.0.30 2 2048 20" ;;
 	sfu-prod) echo "114 dmz-sfu vmbr2 10.30.0.40 2 2048 8" ;;
 	vpn-prod) echo "210 int-vpn vmbr1 10.10.0.2 2 2048 10" ;;
-	frappe-int-prod) echo "211 int-frappe vmbr1 10.10.0.20 4 4096 32" ;;
+	frappe-int-prod) echo "211 int-frappe vmbr1 10.10.0.20 4 4096 64" ;;
 	drupal-int-prod) echo "212 int-drupal vmbr1 10.10.0.30 2 2048 20" ;;
 	monitoring-prod) echo "213 monitoring vmbr1 10.10.0.40 2 4096 24" ;;
 	*) die "rôle inconnu : $1 (environnement $FIDFH_ENV)" ;;

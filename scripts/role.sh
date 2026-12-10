@@ -94,6 +94,8 @@ else
 		qm set "$VMID" --cpu host >/dev/null
 	fi
 	etat=$(qm status "$VMID" | awk '{print $2}')
+	# Taille actuelle du disque virtuel (Gio), lue de sa ligne « scsi0: ».
+	actuel=$(qm config "$VMID" | awk '$1 == "scsi0:" { print $2 }' | sed -n 's/.*size=\([0-9]\{1,9\}\)G.*/\1/p')
 	if [ "$etat" != running ]; then
 		etape "VM arrêtée : démarrage (déverrouillage par Clevis → Tang)"
 		qm start "$VMID"
@@ -106,6 +108,16 @@ else
 	done
 fi
 echo "  VM joignable : SSH par clé, sudo sans mot de passe"
+# Le disque suit la table des machines (stacks/common/lib.sh). Une VM plus
+# petite grandit sur place, sans interruption : son disque virtuel, puis — dans
+# la VM — la partition chiffrée, le volume physique et le système de fichiers
+# (scripts/vm-growdisk.sh). Une taille plus petite dans la table ne change rien :
+# un disque ne rapetisse pas.
+if [ -n "${actuel:-}" ] && [ "$DISK" -gt "$actuel" ]; then
+	etape "Disque : ${actuel} Gio → ${DISK} Gio (agrandissement sur place, VM en marche)"
+	qm resize "$VMID" scsi0 "+$((DISK - actuel))G" >/dev/null
+	vm_ssh "bash -s" <"$REPO_DIR/scripts/vm-growdisk.sh"
+fi
 # Démarrage automatique : après un redémarrage ou un retour de courant de
 # l'hôte, chaque VM revient seule — son disque est déverrouillé par Clevis
 # auprès du Tang de l'hôte, qui est levé avant les machines (pve.sh). L'ordre
