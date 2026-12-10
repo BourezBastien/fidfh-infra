@@ -224,7 +224,7 @@ if [ "$FIDFH_ENV" = test ]; then
 	# sa boucle locale, pas sur son adresse (aucune autre machine ne le joint).
 	code=$(code_http "http://127.0.0.1:8088/recus?alerte=essai")
 	[ "$code" = 200 ] && ok "compteurs du puits lus depuis la VM (127.0.0.1:8088)" || ko "puits injoignable depuis la VM (code $code)"
-	code=$(code_http "http://$IP:8088/recus?alerte=essai")
+	code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://$IP:8088/recus?alerte=essai" || true)
 	[ "$code" = 000 ] && ok "le puits n'est pas joint depuis l'adresse de la VM ($IP:8088)" || ko "le puits est joint depuis l'adresse de la VM ($IP:8088 → $code)"
 fi
 

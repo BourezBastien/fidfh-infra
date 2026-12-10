@@ -12,6 +12,19 @@ permissions:
   contents: read
   packages: write
 
+# Deux images, du même Containerfile (deux cibles), sur le même contexte
+# épinglé de frappe_docker :
+#   build        fidfh-frappe:v16.64.0 — Frappe v16, payments, lms, raven
+#   build-suite  fidfh-suite:v0.1.0    — Frappe de développement épinglé par
+#                commit, Suite (la visio Meet). Suite exige « frappe.storage »,
+#                absent de la branche stable : d'où une image à part (voir l'en-tête
+#                du Containerfile).
+# FRAPPE_COMMIT_SUITE : le commit de la branche de développement au moment de la
+# publication de Suite v0.1.0 (2026-12-02T15:37Z), dernier commit avant elle.
+env:
+  FRAPPE_DOCKER_REF: d2593e8384f725f615e70d0ba236112512c181bb
+  FRAPPE_COMMIT_SUITE: a105f84173f40ecf41fac916470360a49c4bc4d2
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -32,7 +45,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: frappe/frappe_docker
-          ref: d2593e8384f725f615e70d0ba236112512c181bb
+          ref: ${{ env.FRAPPE_DOCKER_REF }}
           path: frappe_docker
 
       - name: Récupérer fidfh_sso (second contexte)
@@ -59,6 +72,7 @@ jobs:
           # SHA validé avec la maquette. Le Containerfile prend resources/ ici.
           context: ./frappe_docker
           file: ./images/frappe/Containerfile
+          target: backend_frappe
           # Second contexte : la copie locale de fidfh_sso.
           build-contexts: |
             fidfh_sso=./fidfh_sso
@@ -66,9 +80,8 @@ jobs:
             apps_json=./images/frappe/apps.json
           # Le contenu d'un secret monté (apps.json) n'entre pas dans la clé de
           # cache de son étape : apps.json changé, l'étape est reprise telle
-          # quelle et l'image publiée sans la nouvelle application (vue au
-          # rodage : « suite » ajoutée, image inchangée). L'empreinte du
-          # fichier, elle, fait manquer le cache.
+          # quelle et l'image publiée sans la nouvelle application (vu au
+          # rodage). L'empreinte du fichier, elle, fait manquer le cache.
           build-args: |
             FRAPPE_BRANCH=v16.64.0
             CACHE_BUST=${{ hashFiles('images/frappe/apps.json') }}
@@ -78,3 +91,54 @@ jobs:
             ${{ env.IMAGE }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  build-suite:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer ce dépôt (Containerfile)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Nom d'image en minuscules (exigence ghcr.io)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/fidfh-suite" >> "$GITHUB_ENV"
+
+      - name: Récupérer frappe_docker, épinglé (contexte principal)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: frappe/frappe_docker
+          ref: ${{ env.FRAPPE_DOCKER_REF }}
+          path: frappe_docker
+
+      - name: Récupérer fidfh_sso (second contexte)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ github.repository_owner }}/fidfh_sso
+          ref: main
+          path: fidfh_sso
+
+      - name: Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Connexion à ghcr.io
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Construire et pousser l'image Suite
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: ./frappe_docker
+          file: ./images/frappe/Containerfile
+          target: backend_suite
+          build-contexts: |
+            fidfh_sso=./fidfh_sso
+          # Frappe de développement au commit épinglé (voir l'en-tête) ; Suite
+          # par sa balise, valeur par défaut du Containerfile.
+          build-args: |
+            FRAPPE_COMMIT=${{ env.FRAPPE_COMMIT_SUITE }}
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:v0.1.0
+          cache-from: type=gha,scope=suite
+          cache-to: type=gha,scope=suite,mode=max

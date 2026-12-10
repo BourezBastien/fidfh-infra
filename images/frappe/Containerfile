@@ -1,11 +1,22 @@
 # syntax=docker/dockerfile:1
 #
-# Image Frappe FIDFH : Frappe v16 + payments + lms + raven (+ Suite), et l'app
-# fidfh_sso. Dérivé de _ressources/frappe_docker/images/custom/Containerfile.
+# Images Frappe FIDFH, deux cibles (« --target ») sur une même base :
+#   backend_frappe   Frappe v16 + payments + lms + raven, et l'app fidfh_sso
+#                    (sites formations, chat, intranet…)
+#   backend_suite    Frappe de développement (épinglé par commit) + Suite v0.1.0
+#                    (la visio Meet), et l'app fidfh_sso.
+# Dérivé de _ressources/frappe_docker/images/custom/Containerfile.
 # Les écarts avec l'amont sont marqués « DMZ ».
 #
+# DMZ — pourquoi deux images. Suite v0.1.0 importe « frappe.storage », qui
+# n'existe que sur la branche de développement de Frappe (17.0.0-dev ; vérifié
+# le 2026-12-11 : absent de « version-16 » jusqu'à v16.65.0). Ses déclarations
+# (« frappe >=16.0.0,<18.0.0 ») sont donc plus larges que la réalité. La visio
+# seule en dépend : elle a son image et sa pile, et formations, chat, intranet
+# restent sur la branche stable.
+#
 # Le contexte de build est le dépôt frappe_docker (il fournit resources/) :
-#   docker buildx build --file Containerfile \
+#   docker buildx build --file Containerfile --target backend_frappe \
 #     --secret id=apps_json,src=apps.json --load \
 #     ../_ressources/frappe_docker
 
@@ -134,7 +145,26 @@ RUN useradd -u 1000 -g 0 -d /home/frappe -ms /bin/bash frappe \
     && chmod 644 /templates/nginx/frappe.conf.template
 
 
-FROM base AS builder
+# DMZ: le point d'entrée, commun aux deux images. Les deux cibles finales en
+# héritent : elles n'apportent que le banc construit et leurs contrôles.
+FROM base AS runtime
+
+USER root
+# This entrypoint script link build assets of the image to the mounted sites volume at container initialization
+COPY resources/core/main-entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod 755 /usr/local/bin/entrypoint.sh
+
+COPY resources/core/start.sh /usr/local/bin/start.sh
+RUN chmod 755 /usr/local/bin/start.sh
+
+USER frappe
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+
+CMD ["start.sh"]
+
+
+# DMZ: les outils de compilation et les en-têtes, communs aux deux constructeurs.
+FROM base AS builddeps
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
@@ -172,6 +202,18 @@ RUN apt-get update \
 
 USER frappe
 
+# DMZ: fidfh_sso is the user's own app, kept apart from the official code: it
+# sends a guest who asks for /login, or the home page, straight to the identity
+# provider, keeps that provider's connection key equal to the container's
+# environment after each migrate, and turns the provider's groups into Role
+# Profiles. It lives in its own folder, next to the maquette, outside the main
+# build context, and comes through a second context given on the command line:
+# --build-context fidfh_sso=../fidfh_sso
+# Only the package and its metadata are copied: not .git, nor anything else the
+# folder may contain. COPY flattens a directory given among several sources, so
+# the package is copied on its own.
+FROM builddeps AS builder_frappe
+
 ARG FRAPPE_BRANCH=version-16
 ARG FRAPPE_PATH=https://github.com/frappe/frappe
 ARG CACHE_BUST=""
@@ -201,39 +243,6 @@ RUN --mount=type=secret,id=apps_json,target=/opt/frappe/apps.json,uid=1000,gid=0
   find apps -mindepth 1 -path "*/.git" | xargs rm -fr && \
   chmod -R g=u /home/frappe/frappe-bench
 
-# DMZ: Suite (la visio Meet, Drive, Writer, Sheets, Slides) se construit avec
-# pnpm : verrou pnpm, espaces de travail, paquet local « @suite/collab-client ».
-# bench ne lance que yarn dans chaque application, qui cherche ce paquet au
-# registre et échoue : bench init ne peut donc pas l'installer. Il entre ici
-# par les mêmes gestes que bench (source officielle, épinglée ; dépendances
-# Python avec celles des autres applications, plus bas), puis pnpm installe ses
-# dépendances Node. Aucun fichier source n'est modifié. La construction des
-# ressources (bench build) saute son « yarn install » quand node_modules existe.
-ARG SUITE_REPO=https://github.com/frappe/suite
-ARG SUITE_BRANCH=v0.1.0
-ARG PNPM_VERSION=12.10.1
-RUN cd /home/frappe/frappe-bench \
-  && git clone --branch ${SUITE_BRANCH} --depth 1 --origin upstream ${SUITE_REPO} apps/suite \
-  # bench init écrit sites/apps.txt sans retour à la ligne final : « echo suite »
-  # collait à la dernière ligne, et l'application « raven » devenait
-  # « ravensuite », introuvable à l'import (vu à la construction).
-  && { [ -z "$(tail -c1 sites/apps.txt)" ] || echo >> sites/apps.txt; } \
-  && echo suite >> sites/apps.txt \
-  && grep -qx suite sites/apps.txt \
-  && cd apps/suite \
-  && corepack prepare pnpm@${PNPM_VERSION} --activate \
-  && pnpm install --frozen-lockfile --config.confirm-modules-purge=false
-
-# DMZ: fidfh_sso is the user's own app, kept apart from the official code: it
-# sends a guest who asks for /login, or the home page, straight to the identity
-# provider, keeps that provider's connection key equal to the container's
-# environment after each migrate, and turns the provider's groups into Role
-# Profiles. It lives in its own folder, next to the maquette, outside the main
-# build context, and comes through a second context given on the command line:
-# --build-context fidfh_sso=../fidfh_sso
-# Only the package and its metadata are copied: not .git, nor anything else the
-# folder may contain. COPY flattens a directory given among several sources, so
-# the package is copied on its own.
 COPY --from=fidfh_sso --chown=frappe:0 fidfh_sso /home/frappe/frappe-bench/apps/fidfh_sso/fidfh_sso
 COPY --from=fidfh_sso --chown=frappe:0 pyproject.toml README.md /home/frappe/frappe-bench/apps/fidfh_sso/
 
@@ -251,27 +260,100 @@ COPY --from=fidfh_sso --chown=frappe:0 pyproject.toml README.md /home/frappe/fra
 # emploierait tels quels dans l'image.
 # La dernière commande arrête la construction si le chemin source d'une
 # application n'est pas celui de ses sources.
+# APPS_A_VERIFIER : les applications dont le chemin source est contrôlé ; la
+# même passe sert aux deux constructeurs (on passe par une variable : les
+# instructions d'un Dockerfile n'ont pas de conditionnel).
+ARG APPS_A_VERIFIER="frappe lms raven"
 RUN cd /home/frappe/frappe-bench && find apps -name __pycache__ -prune -exec rm -rf {} + \
   && /home/frappe/frappe-bench/env/bin/pip install -q $(for app in apps/*/; do printf -- '-e %s ' "$app"; done) \
-  && for app in frappe lms raven; do \
+  && for app in ${APPS_A_VERIFIER}; do \
        sources="$(cd /home/frappe/frappe-bench/apps/$app/$app && pwd -P)"; \
        module="$(/home/frappe/frappe-bench/env/bin/python -c "import $app, os; print(os.path.realpath(os.path.dirname($app.__file__)))")"; \
        test "$module" = "$sources" || { echo "DMZ : $app est chargée de $module et non de ses sources" >&2; exit 1; }; \
      done
 
-# DMZ: ressources de Suite (huit constructions vite : interface, Writer,
-# Sheets, Slides, Meet), puis retrait de son historique Git comme pour les
-# autres applications.
+
+# DMZ: le constructeur de Suite. Mêmes gestes que ci-dessus, avec Frappe de
+# développement épinglé par commit (FRAPPE_COMMIT) : une branche de
+# développement n'a pas de version publiée, et sans épingle chaque
+# construction prendrait un code différent. Suite reste épinglée par sa balise.
+FROM builddeps AS builder_suite
+
+ARG FRAPPE_PATH=https://github.com/frappe/frappe
+ARG FRAPPE_COMMIT
+ARG SUITE_REPO=https://github.com/frappe/suite
+ARG SUITE_BRANCH=v0.1.0
+ARG PNPM_VERSION=12.10.1
+ARG APPS_A_VERIFIER="frappe suite fidfh_sso"
+
+# Apply group permissions after app installation and cleanup, before the runtime COPY.
+# DMZ: « bench init » clone la branche de développement, puis on se place au
+# commit épinglé (GitHub sert un commit par son empreinte) et ses ressources
+# sont reconstruites plus bas : celles de « bench init » sont celles de la
+# tête de la branche, qui n'est pas le commit épinglé.
+RUN test -n "${FRAPPE_COMMIT}" || { echo "DMZ : FRAPPE_COMMIT est requis (40 caractères hexadécimaux)" >&2; exit 1; } \
+  && test "${#FRAPPE_COMMIT}" = 40 \
+  && bench init \
+    --frappe-branch=develop \
+    --frappe-path=${FRAPPE_PATH} \
+    --no-procfile \
+    --no-backups \
+    --skip-redis-config-generation \
+    --verbose \
+    /home/frappe/frappe-bench && \
+  cd /home/frappe/frappe-bench && \
+  echo "{}" > sites/common_site_config.json && \
+  cd apps/frappe && \
+  git fetch --depth 1 origin ${FRAPPE_COMMIT} && \
+  git checkout -q ${FRAPPE_COMMIT} && \
+  test "$(git rev-parse HEAD)" = "${FRAPPE_COMMIT}"
+
+# DMZ: Suite (la visio Meet, Drive, Writer, Sheets, Slides) se construit avec
+# pnpm : verrou pnpm, espaces de travail, paquet local « @suite/collab-client ».
+# bench ne lance que yarn dans chaque application, qui cherche ce paquet au
+# registre et échoue : bench init ne peut donc pas l'installer. Il entre ici
+# par les mêmes gestes que bench (source officielle, épinglée ; dépendances
+# Python avec celles des autres applications, plus bas), puis pnpm installe ses
+# dépendances Node. Aucun fichier source n'est modifié. La construction des
+# ressources (bench build) saute son « yarn install » quand node_modules existe.
 RUN cd /home/frappe/frappe-bench \
+  && git clone --branch ${SUITE_BRANCH} --depth 1 --origin upstream ${SUITE_REPO} apps/suite \
+  # bench init écrit sites/apps.txt sans retour à la ligne final : « echo suite »
+  # collait à la dernière ligne (vu à la construction).
+  && { [ -z "$(tail -c1 sites/apps.txt)" ] || echo >> sites/apps.txt; } \
+  && echo suite >> sites/apps.txt \
+  && grep -qx suite sites/apps.txt \
+  && cd apps/suite \
+  && corepack prepare pnpm@${PNPM_VERSION} --activate \
+  && pnpm install --frozen-lockfile --config.confirm-modules-purge=false
+
+COPY --from=fidfh_sso --chown=frappe:0 fidfh_sso /home/frappe/frappe-bench/apps/fidfh_sso/fidfh_sso
+COPY --from=fidfh_sso --chown=frappe:0 pyproject.toml README.md /home/frappe/frappe-bench/apps/fidfh_sso/
+
+# DMZ: même passe unique de dépendances Python que pour l'autre image (les
+# exigences de Suite et celles de Frappe épinglé doivent composer).
+RUN cd /home/frappe/frappe-bench && find apps -name __pycache__ -prune -exec rm -rf {} + \
+  && /home/frappe/frappe-bench/env/bin/pip install -q $(for app in apps/*/; do printf -- '-e %s ' "$app"; done) \
+  && for app in ${APPS_A_VERIFIER}; do \
+       sources="$(cd /home/frappe/frappe-bench/apps/$app/$app && pwd -P)"; \
+       module="$(/home/frappe/frappe-bench/env/bin/python -c "import $app, os; print(os.path.realpath(os.path.dirname($app.__file__)))")"; \
+       test "$module" = "$sources" || { echo "DMZ : $app est chargée de $module et non de ses sources" >&2; exit 1; }; \
+     done
+
+# DMZ: ressources de Frappe au commit épinglé, puis celles de Suite (huit
+# constructions vite : interface, Writer, Sheets, Slides, Meet), et retrait de
+# son historique Git comme pour les autres applications.
+RUN cd /home/frappe/frappe-bench \
+  && bench build --app frappe \
   && bench build --app suite \
-  && rm -fr apps/suite/.git \
+  && find apps -mindepth 1 -path "*/.git" | xargs rm -fr \
   && chmod -R g=u /home/frappe/frappe-bench
 
-FROM base AS backend
 
-USER frappe
+# --- Image Frappe (branche stable) --------------------------------------------
+FROM runtime AS backend_frappe
 
-COPY --from=builder --chown=frappe:0 /home/frappe/frappe-bench /home/frappe/frappe-bench
+COPY --from=builder_frappe --chown=frappe:0 /home/frappe/frappe-bench /home/frappe/frappe-bench
 
 WORKDIR /home/frappe/frappe-bench
 
@@ -293,10 +375,41 @@ RUN /home/frappe/frappe-bench/env/bin/pip check
 RUN /home/frappe/frappe-bench/env/bin/python -m compileall -q apps/fidfh_sso/fidfh_sso \
     && /home/frappe/frappe-bench/env/bin/python -c "import fidfh_sso.sso_redirect, fidfh_sso.roles, fidfh_sso.setup_oidc"
 
+VOLUME [ \
+  "/home/frappe/frappe-bench/sites", \
+  "/home/frappe/frappe-bench/logs" \
+]
+
+
+# --- Image Suite (visio) ---------------------------------------------------------
+FROM runtime AS backend_suite
+
+COPY --from=builder_suite --chown=frappe:0 /home/frappe/frappe-bench /home/frappe/frappe-bench
+
+WORKDIR /home/frappe/frappe-bench
+
+# Keep the COPY destination group-writable and move assets to image-layer storage
+RUN chmod g=u /home/frappe/frappe-bench && \
+  cp -r /home/frappe/frappe-bench/sites/assets /home/frappe/frappe-bench/assets && \
+  rm -rf /home/frappe/frappe-bench/sites/assets
+
+# DMZ: fail the build when the requirements of the apps are not all met.
+RUN /home/frappe/frappe-bench/env/bin/pip check
+
+# DMZ: fidfh_sso must load in the runtime image, not fail at first request: a
+# file that does not compile, or a module a hook calls that does not import,
+# stops the build here.
+RUN /home/frappe/frappe-bench/env/bin/python -m compileall -q apps/fidfh_sso/fidfh_sso \
+    && /home/frappe/frappe-bench/env/bin/python -c "import fidfh_sso.sso_redirect, fidfh_sso.roles, fidfh_sso.setup_oidc"
+
+# DMZ: la construction s'arrête ici si le Frappe épinglé n'apporte pas ce que
+# Suite importe : c'est ce qui a refusé Suite sur la branche stable, et l'échec
+# ne paraissait qu'à la création du site (« No module named 'frappe.storage' »).
 # DMZ: les ressources de Suite sont construites à l'image (elles sont ignorées
 # par Git en amont) : sans elles, l'interface et la visio sont vides au premier
 # appel.
 RUN cd /home/frappe/frappe-bench \
+    && /home/frappe/frappe-bench/env/bin/python -c "import frappe.storage.url, frappe.storage.serve, frappe.storage.blob, frappe.storage.backfill" \
     && test -d apps/suite/suite/public/frontend \
     && test -f apps/suite/suite/www/suite.html \
     && test -f apps/suite/suite/www/service-worker.js \
@@ -308,16 +421,3 @@ VOLUME [ \
   "/home/frappe/frappe-bench/sites", \
   "/home/frappe/frappe-bench/logs" \
 ]
-
-USER root
-# This entrypoint script link build assets of the image to the mounted sites volume at container initialization
-COPY resources/core/main-entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod 755 /usr/local/bin/entrypoint.sh
-
-COPY resources/core/start.sh /usr/local/bin/start.sh
-RUN chmod 755 /usr/local/bin/start.sh
-
-USER frappe
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-
-CMD ["start.sh"]
