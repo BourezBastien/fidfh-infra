@@ -50,7 +50,7 @@ PORT_RESEAU = 53000
 # la demande (« invalid_scope ») — vu au rodage.
 SCOPES = "openid profile email offline_access"
 NOM_JETON = "fidfh-test"
-DUREE_JETON = 86400  # un jour : le temps du rodage
+DUREE_JETON = 1  # en jours (1 à 365, spec de l'API) : le temps du rodage
 ETAPES_MAX = 12
 
 
