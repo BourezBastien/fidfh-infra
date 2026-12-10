@@ -193,6 +193,11 @@ RUN --mount=type=secret,id=apps_json,target=/opt/frappe/apps.json,uid=1000,gid=0
     /home/frappe/frappe-bench && \
   cd /home/frappe/frappe-bench && \
   echo "{}" > sites/common_site_config.json && \
+  applications=$(python3 -c 'import json; print(" ".join(a["url"].rstrip("/").rsplit("/", 1)[-1] for a in json.load(open("/opt/frappe/apps.json"))))') && \
+  { test -n "$applications" || { echo "DMZ : apps.json illisible" >&2; exit 1; }; } && \
+  for app in $applications; do \
+    test -d "apps/$app" || { echo "DMZ : l application $app figure dans apps.json mais est absente après bench init" >&2; exit 1; }; \
+  done && \
   find apps -mindepth 1 -path "*/.git" | xargs rm -fr && \
   chmod -R g=u /home/frappe/frappe-bench
 

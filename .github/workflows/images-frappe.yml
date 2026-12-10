@@ -16,38 +16,44 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # Actions épinglées par leur SHA de commit complet (la balise d'origine en
+      # commentaire), mêmes valeurs que la chaîne de l'image Drupal :
+      #   actions/checkout            v4.4.0
+      #   docker/setup-buildx-action  v3.12.0
+      #   docker/login-action         v3.7.0
+      #   docker/build-push-action    v6.19.2
       - name: Récupérer ce dépôt (Containerfile, apps.json)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Nom d'image en minuscules (exigence ghcr.io)
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/fidfh-frappe" >> "$GITHUB_ENV"
 
       - name: Récupérer frappe_docker, épinglé (contexte principal)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: frappe/frappe_docker
           ref: d2593e8384f725f615e70d0ba236112512c181bb
           path: frappe_docker
 
       - name: Récupérer fidfh_sso (second contexte)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ github.repository_owner }}/fidfh_sso
           ref: main
           path: fidfh_sso
 
       - name: Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Connexion à ghcr.io
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Construire et pousser l'image Frappe
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           # Contexte principal : la copie locale de frappe_docker, épinglée au
           # SHA validé avec la maquette. Le Containerfile prend resources/ ici.
@@ -58,8 +64,14 @@ jobs:
             fidfh_sso=./fidfh_sso
           secret-files: |
             apps_json=./images/frappe/apps.json
+          # Le contenu d'un secret monté (apps.json) n'entre pas dans la clé de
+          # cache de son étape : apps.json changé, l'étape est reprise telle
+          # quelle et l'image publiée sans la nouvelle application (vue au
+          # rodage : « suite » ajoutée, image inchangée). L'empreinte du
+          # fichier, elle, fait manquer le cache.
           build-args: |
             FRAPPE_BRANCH=v16.64.0
+            CACHE_BUST=${{ hashFiles('images/frappe/apps.json') }}
           push: true
           tags: |
             ${{ env.IMAGE }}:v16.64.0
