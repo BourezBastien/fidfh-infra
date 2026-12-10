@@ -280,8 +280,10 @@ services:
       FIDFH_FQDN_MONITORING: ${FIDFH_FQDN_MONITORING:?}
       UPSTREAM_MONITORING: ${UPSTREAM_MONITORING:?}
     healthcheck:
-      # Point de contrôle de l'image officielle : l'API d'administration.
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:2019/config/"]
+      # L'API d'administration de l'image officielle, par son adresse : avec
+      # « localhost », wget de l'image essaye ::1 d'abord (l'API n'écoute qu'en
+      # IPv4), essuie un refus et déclare le conteneur malsain.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
       start_period: 30s
       interval: 30s
       timeout: 3s
