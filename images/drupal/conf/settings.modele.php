@@ -48,7 +48,9 @@ $settings['reverse_proxy'] = TRUE;
 $settings['reverse_proxy_addresses'] = __REVERSE_PROXY_ADDRESSES__;
 
 // Un seul hôte accepté : le nom public du site. Une requête qui en porte un
-// autre est refusée avant d'atteindre Drupal.
+// autre est refusée avant d'atteindre Drupal. Le motif est écrit par
+// scripts/generer-settings.php : sans délimiteurs (« ^exemple\.com$ »), comme
+// l'entend Request::setTrustedHosts().
 $settings['trusted_host_patterns'] = [__TRUSTED_HOST_PATTERN__];
 
 // --- Installation et mises à jour par HTTP : fermées ---------------------------

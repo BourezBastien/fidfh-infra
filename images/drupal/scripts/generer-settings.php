@@ -77,7 +77,13 @@ $contenu = strtr(file_get_contents(MODELE) ?: arret('modèle de settings.php ill
 	'__DB_USER__' => facultatif('DRUPAL_DB_USER', 'drupal'),
 	'__DB_PASSWORD__' => var_export(obligatoire('DRUPAL_DB_PASSWORD'), TRUE),
 	'__HASH_SALT__' => var_export(obligatoire('DRUPAL_HASH_SALT'), TRUE),
-	'__TRUSTED_HOST_PATTERN__' => var_export('/^' . preg_quote($hote, '/') . '$/', TRUE),
+	// Motif d'hôte de confiance, SANS délimiteurs d'expression rationnelle :
+	// « ^exemple\.com$ », comme dans l'exemple de DrupalKernel::setupTrustedHosts().
+	// Drupal le remet à Request::setTrustedHosts(), qui l'encadre lui-même
+	// (« {…}i ») : écrit « /^…$/ », le motif exigerait des barres obliques dans
+	// le nom, et tout hôte était refusé (« The provided host name is not valid
+	// for this server ») — vu au rodage.
+	'__TRUSTED_HOST_PATTERN__' => var_export('^' . preg_quote($hote, '/') . '$', TRUE),
 	'__REVERSE_PROXY_ADDRESSES__' => var_export($proxies, TRUE),
 ]);
 

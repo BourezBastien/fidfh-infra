@@ -191,15 +191,24 @@ ajouter_mapper audience-netbird oidc-audience-mapper \
 	'{"included.client.audience": "netbird_client", "userinfo.token.claim": "false", "id.token.claim": "false", "access.token.claim": "true", "introspection.token.claim": "true"}'
 ajouter_mapper groups oidc-group-membership-mapper "$MAPPER_GROUPES"
 
-# NetBird, annuaire : compte de service du client netbird_backend. Le rôle
-# « view-users » lui donne lecture des utilisateurs du realm (doc NetBird).
+# NetBird, annuaire : compte de service du client netbird_backend. Au moment
+# d'une connexion, NetBird lit et complète l'utilisateur dans ce realm par
+# l'API d'administration de Keycloak (lecture, écriture des métadonnées) : il
+# lui faut les rôles « realm-management » ci-dessous. Et comme regler_client
+# coupe « fullScopeAllowed » (un jeton ne porte que ce qui lui est destiné), le
+# jeton de ce compte ne porterait aucun rôle d'un autre client : Keycloak
+# répondait 401 à « users/count » — vu au rodage. Le compte est remis à porter
+# tout ce qui lui est assigné.
 regler_client netbird_backend true "$SSO_INTERNE_NETBIRD" "[]"
-kc update "clients/$CLIENT_UUID" -r "$KEYCLOAK_REALM" -s serviceAccountsEnabled=true >/dev/null
-kc add-roles -r "$KEYCLOAK_REALM" \
-	--uusername "service-account-netbird_backend" \
-	--cclientid realm-management \
-	--rolename view-users
-echo "  compte de service netbird_backend : rôle view-users"
+kc update "clients/$CLIENT_UUID" -r "$KEYCLOAK_REALM" \
+	-s serviceAccountsEnabled=true -s fullScopeAllowed=true >/dev/null
+for role in view-users query-users manage-users query-groups view-realm view-clients; do
+	kc add-roles -r "$KEYCLOAK_REALM" \
+		--uusername "service-account-netbird_backend" \
+		--cclientid realm-management \
+		--rolename "$role"
+done
+echo "  compte de service netbird_backend : rôles view-users, query-users, manage-users, query-groups, view-realm, view-clients"
 
 # --- groupes -----------------------------------------------------------------
 

@@ -199,7 +199,20 @@ RUN install -d -o 33 -g 33 -m 0775 /opt/drupal/web/sites/default/files \
     && nginx -t \
     && php /usr/local/lib/fidfh/check-oidc-api.php \
     && cd /opt/drupal \
-    && php -d memory_limit=512M vendor/drush/drush/drush.php --version >/dev/null
+    && php -d memory_limit=512M vendor/drush/drush/drush.php --version >/dev/null \
+    && php -r '
+      // Le motif d hôte de confiance de generer-settings.php, éprouvé avec la
+      // classe qui l applique : un mauvais format refuse tout hôte, et le site
+      // entier répond 400 (vu au rodage).
+      require "/opt/drupal/vendor/autoload.php";
+      Symfony\Component\HttpFoundation\Request::setTrustedHosts(["^" . preg_quote("extranet.fidfh.org", "/") . "$"]);
+      $hote = Symfony\Component\HttpFoundation\Request::create("http://extranet.fidfh.org/fidfh-sante")->getHost();
+      if ($hote !== "extranet.fidfh.org") { fwrite(STDERR, "motif d hôte de confiance refusé par Request::getHost\n"); exit(1); }
+      try {
+        Symfony\Component\HttpFoundation\Request::create("http://autre.fidfh.org/")->getHost();
+        fwrite(STDERR, "un hôte hors du motif a été accepté\n"); exit(1);
+      } catch (Symfony\Component\HttpFoundation\Exception\SuspiciousOperationException $e) {}
+    '
 
 WORKDIR /opt/drupal/web
 
