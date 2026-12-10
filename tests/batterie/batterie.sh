@@ -1,0 +1,652 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# Batterie des 39 tests du plan — DEPUIS l'HÔTE Proxmox, en root, dans le dépôt
+# récupéré (/root/fidfh/fidfh-infra). Teste les machines d'un environnement
+# (FIDFH_ENV=test par défaut) ; ce qu'un test arrête, bannit ou crée est remis
+# en place avant le test suivant.
+#
+#   bash tests/batterie/batterie.sh                 les 39 tests
+#   bash tests/batterie/batterie.sh S1 S5 A1 A2     ces tests seulement
+#   bash tests/batterie/batterie.sh --sans-arret    sans arrêter de VM (les tests
+#                                                   qui l'exigent comptent « non joués »)
+#   bash tests/batterie/batterie.sh --armer-redemarrage    S3, premier temps : la
+#                   cohérence est contrôlée, puis l'hôte redémarre une minute plus tard
+#   bash tests/batterie/batterie.sh --suite-redemarrage    S3, second temps : toutes
+#                   les VM sont revenues seules, et chaque pile passe ses contrôles
+#
+# Les tests d'applications et de visio (A, V) sont dans applications.sh, ceux
+# de l'interne et de la supervision (I, M) dans interne.sh.
+#
+# Un test se termine par l'un des quatre états :
+#   OK      contrôlé, conforme ;
+#   ECHEC   contrôlé, non conforme : le détail dit quoi ;
+#   MANUEL  il faut une personne ou un appareil (scan du QR TOTP, inscription d'un
+#           vrai poste, deux navigateurs), ou le test n'a pas été joué ;
+#   ABSENT  le service que le test concerne n'est pas livré.
+# « 39/39 » exige 39 OK. Le bilan compte chaque état, liste ce qui n'est pas OK,
+# et sort en erreur s'il y en a. Chaque passage s'ajoute à
+# /root/fidfh/logs/batterie/<environnement>/passe-<date>.txt : c'est ce qui
+# prouve deux passes complètes de suite. Une passe est complète quand son
+# fichier compte 39 lignes, toutes OK : un test raté puis passé dans le même
+# fichier n'en fait pas une — la batterie entière repart dans un nouveau fichier.
+# Un test déjà noté OK dans le fichier courant n'est pas rejoué (reprise après
+# le redémarrage de l'hôte) ; FIDFH_PASSE désigne le fichier de résultats.
+#
+# Ce qui ne se joue pas d'ici a sa commande propre (tests/README.md) : le scan
+# externe (R1) et le nom falsifié (R2), depuis le poste.
+#
+# Aucun secret à l'écran ni en argument de commande : les mots de passe et les
+# jetons passent par l'entrée standard de SSH et par l'environnement d'un
+# processus root.
+
+set -Eeuo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+export FIDFH_ENV=${FIDFH_ENV:-test}
+. stacks/common/lib.sh
+
+# Un contrôle qui échoue note son test ; il n'arrête pas la batterie.
+set +e
+set +E
+set +o pipefail
+trap - ERR
+shopt -s extglob
+
+[ "$(id -u)" = 0 ] || die "à lancer en root sur l'hôte Proxmox"
+[ -x /root/fidfh/factory/id_automation ] || die "clé d'automatisation absente : déployer d'abord par les commandes de machine"
+
+TOUS=(S1 S2 S3 S4 S5 S6 S7 S8 S9 R1 R2 R3 R4 R5 R6 A1 A2 A3 A4 A5 A6 A7 A8 A9 V1 V2 V3 V4 V5 I1 I2 I3 I4 I5 M1 M2 M3 M4 M5)
+ROLES=(proxy keycloak frappe drupal sfu vpn frappe-int drupal-int monitoring)
+DMZ=(drupal proxy keycloak frappe sfu)
+FACTORY=/root/fidfh/factory
+SSH_VM=(ssh -i "$FACTORY/id_automation" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile="$FACTORY/known_hosts")
+SECRETS_DIR=/root/fidfh/secrets/$FIDFH_ENV
+ICI=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+POT_A=/dev/shm/fidfh-batterie-A.json
+POT_B=/dev/shm/fidfh-batterie-B.json
+
+interface_publique=$(ip -o -4 route show default | awk '{print $5; exit}')
+IP_PUBLIQUE=$(ip -o -4 addr show dev "$interface_publique" | awk '{print $4}' | cut -d/ -f1)
+
+JEUX=()
+ARRETS=1
+MODE=tests
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--sans-arret) ARRETS=0 ;;
+	--armer-redemarrage) MODE=armer ;;
+	--suite-redemarrage) MODE=suite ;;
+	-*) die "option inconnue : $1" ;;
+	*) JEUX+=("$1") ;;
+	esac
+	shift
+done
+if [ "$MODE" = suite ]; then JEUX=(S3); fi
+[ "$MODE" != tests ] || [ ${#JEUX[@]} -gt 0 ] || JEUX=("${TOUS[@]}")
+for jeu in ${JEUX[@]+"${JEUX[@]}"}; do
+	[[ " ${TOUS[*]} " == *" $jeu "* ]] || die "test inconnu : $jeu"
+done
+
+# --- Résultats -------------------------------------------------------------------
+DOSSIER=/root/fidfh/logs/batterie/$FIDFH_ENV
+mkdir -p "$DOSSIER"
+chmod 700 /root/fidfh/logs
+FICHIER=${FIDFH_PASSE:-$DOSSIER/passe-$(date +%Y%m%d-%H%M%S).txt}
+declare -A RESULTAT=()
+if [ -f "$FICHIER" ]; then
+	while read -r id etat _; do RESULTAT[$id]=$etat; done <"$FICHIER"
+fi
+noter() {
+	RESULTAT[$1]=$2
+	printf '%-4s %-7s %s\n' "$1" "$2" "${3:-}" >>"$FICHIER"
+	printf '  %-4s %-7s %s\n' "$1" "$2" "${3:-}"
+}
+ok_test() { noter "$1" OK "${2:-}"; }
+echec() { noter "$1" ECHEC "${2:-}"; }
+manuel() { noter "$1" MANUEL "${2:-}"; }
+absent() { noter "$1" ABSENT "${2:-}"; }
+
+# --- Accès -----------------------------------------------------------------------
+# dans_vm IP : exécute en root dans la VM le script lu sur l'entrée standard.
+dans_vm() { "${SSH_VM[@]}" "bastien@$1" 'sudo -n bash -s'; }
+# dans_vm_args IP [ARGUMENT…] : comme dans_vm, avec des arguments au script
+# ($1, $2… dans la VM), cotés pour l'interpréteur distant. Un nom de site ou
+# un réglage à passer à la VM va par là, jamais dans le texte du script.
+dans_vm_args() {
+	local ip=$1
+	shift
+	"${SSH_VM[@]}" "bastien@$ip" "sudo -n bash -s -- $(printf '%q ' "$@")"
+}
+# texte_vm IP SCRIPT : sortie d'un script d'une ligne, « injoignable » sinon.
+texte_vm() { dans_vm "$1" <<<"${2:-true}" 2>/dev/null || echo injoignable; }
+# joignable IP : la VM répond en SSH par la clé d'automatisation.
+joignable() { "${SSH_VM[@]}" "bastien@$1" true </dev/null >/dev/null 2>&1; }
+# sonde IP CIBLES : les cibles (« hôte:port », séparées par des espaces) qui
+# acceptent une connexion TCP depuis la VM. Les essais vont en parallèle : un
+# port filtré ne répond rien, et attend son délai.
+sonde() {
+	dans_vm_args "$1" "$2" 2>/dev/null <<'PROBE' || echo injoignable
+tcp_ouvert() { timeout 4 bash -c 'exec 3<>/dev/tcp/$1/$2' fidfh "$1" "$2" 2>/dev/null; }
+ouverts=$(
+for cible in $1; do
+	hote=${cible%:*}
+	port=${cible#*:}
+	( tcp_ouvert "$hote" "$port" && echo " $cible" ) &
+done
+wait
+)
+echo "${ouverts:-aucun}"
+PROBE
+}
+# code_chemin URL [options curl] : code HTTP, sans suivre les redirections.
+code_chemin() { curl -s -o /dev/null -m 15 "$@" -w '%{http_code}' "$1" || echo 000; }
+# ou_chemin URL [options curl] : cible de l'en-tête Location.
+ou_chemin() {
+	curl -s -o /dev/null -m 15 -D - "$@" "$1" | awk 'tolower($1) == "location:" { print $2; exit }' | tr -d '\r'
+}
+# naviguer ACTION : le jouet de navigateur (connexion.py), qui lit son environnement.
+naviguer() { FIDFH_POT="${FIDFH_POT:-$POT_A}" python3 "$ICI/connexion.py" "$1" 2>&1; }
+# se_connecter POT URL UTILISATEUR MOT_DE_PASSE [résolutions] : ouvre une session
+# (mot de passe vide : le formulaire n'est pas envoyé).
+se_connecter() {
+	local -x FIDFH_POT="$1" FIDFH_URL="$2" FIDFH_UTILISATEUR="$3" FIDFH_MDP="$4" FIDFH_RESOLUTION="${5:-}" FIDFH_FORMULAIRE="" FIDFH_CHERCHER=""
+	naviguer ouvrir
+}
+# demande POT URL [VARIABLE=VALEUR…] : une requête avec la session du pot.
+demande() {
+	local -x FIDFH_POT="$1" FIDFH_URL="$2" FIDFH_RESOLUTION="" FIDFH_FORMULAIRE=""
+	shift 2
+	local -x "$@" FIDFH_SUIVRE="${FIDFH_SUIVRE:-}" FIDFH_METHODE="${FIDFH_METHODE:-}" FIDFH_CORPS="${FIDFH_CORPS:-}" FIDFH_CHERCHER="${FIDFH_CHERCHER:-}"
+	naviguer demande
+}
+# envoie_formulaire POT URL CHAMP : le formulaire qui porte ce champ est envoyé.
+envoie_formulaire() {
+	local -x FIDFH_POT="$1" FIDFH_URL="$2" FIDFH_FORMULAIRE="$3" FIDFH_RESOLUTION="" FIDFH_CHERCHER=""
+	naviguer formulaire
+}
+# connecte_comme POT NOM UTILISATEUR : la session porte-t-elle ce compte Frappe ?
+connecte_comme() {
+	[[ "$(demande "$1" "https://$2/api/method/frappe.auth.get_logged_user" FIDFH_SUIVRE=non FIDFH_CHERCHER="\"$3\"")" == *'"cherche": true'* ]]
+}
+effacer_pots() { rm -f "$POT_A" "$POT_B"; }
+
+# kcadmin RÔLE action kcadm… : commande d'administration du realm de la pile
+# « keycloak » ou « vpn », par kcadm.sh dans son conteneur. Le mot de passe de
+# l'administrateur passe par l'entrée standard du conteneur ; la session est
+# effacée ensuite. Dans les arguments, « @secret » prend la valeur d'une ligne
+# de l'entrée standard de SSH (un mot de passe de compte de test), dans l'ordre.
+kcadmin() {
+	local role=$1
+	shift
+	dans_vm_args "$(fidfh_ip "$role")" "$(fidfh_stack "$role")" "$@" <<'KC'
+cd "/opt/fidfh/$1" || exit 1
+shift
+mdp=$(sed -n 's/^KEYCLOAK_ADMIN_PASSWORD=//p' .env | tail -n 1)
+compte=$(sed -n 's/^KEYCLOAK_ADMIN_USERNAME=//p' .env | tail -n 1)
+[ -n "$compte" ] || compte=admin
+args=()
+for argument in "$@"; do
+	if [ "$argument" = "@secret" ]; then
+		IFS= read -r secret || secret=""
+		args+=("$secret")
+	else
+		args+=("$argument")
+	fi
+done
+printf '%s\n' "$mdp" | docker compose exec -T keycloak bash -c 'read -r mdp; trap "rm -f /tmp/kcadm.batterie" EXIT; kcadm.sh config credentials --server http://127.0.0.1:8080 --realm master --user "$1" --password "$mdp" --config /tmp/kcadm.batterie >/dev/null 2>&1 || { echo "administration-refusee" >&2; exit 1; }; shift; kcadm.sh "$@" --config /tmp/kcadm.batterie' kcadm-batterie "$compte" "${args[@]}"
+KC
+}
+# identifiants : les identifiants (un par ligne) que rend une commande.
+identifiants() { grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | sort -u; }
+# reglage_env VM RÔLE FICHIER VARIABLE : valeur d'une ligne d'un .env de pile,
+# lue par la VM elle-même (un réglage ou un secret : jamais affichée par la batterie).
+reglage_env() { texte_vm "$(fidfh_ip "$1")" "sed -n 's/^$3=//p' /opt/fidfh/$2/.env | tail -n 1" | tr -d '\r'; }
+
+# mot_de_passe_test RÔLE : mot de passe du compte de test « alice » de la pile,
+# lu dans son .env par la VM elle-même. Passe par une capture, jamais par un affichage.
+mot_de_passe_test() {
+	case $1 in
+	keycloak) reglage_env keycloak keycloak KEYCLOAK_TEST_PASSWORD ;;
+	vpn) reglage_env vpn vpn TEST_ALICE_PASSWORD ;;
+	esac
+}
+
+# === Système et chiffrement =======================================================
+t_S1() {
+	local role etat mauvais=""
+	for role in "${ROLES[@]}"; do
+		etat=$(dans_vm "$(fidfh_ip "$role")" 2>/dev/null <<'VM' || echo injoignable
+periph=$(lsblk -nro PATH,FSTYPE | awk '$2 == "crypto_LUKS" { print $1; exit }')
+[ -n "$periph" ] || { echo "aucun-disque-chiffre"; exit; }
+printf '%s;%s;%s' "$periph" "$(cryptsetup luksDump "$periph" | awk '/^Version:/ { print $2 }')" "$(lsblk -s -nro TYPE / | tr '\n' ' ')"
+VM
+)
+		case "$etat" in
+		/dev/*';2;lvm crypt '*) ;;
+		*) mauvais="$mauvais ${role}[$etat]" ;;
+		esac
+	done
+	[ -z "$mauvais" ] || { echec S1 "disque, format ou racine non conformes :$mauvais"; return; }
+	# Aucun secret des piles dans l'historique du dépôt. Les valeurs viennent
+	# des .env de l'hôte et de chaque VM ; elles restent en mémoire, et ne
+	# servent qu'à la liste de motifs de grep.
+	local -a valeurs=()
+	local ligne valeur
+	while IFS= read -r ligne; do
+		case "${ligne%%=*}" in
+		*PASSWORD | *SECRET | *TOKEN | *_KEY)
+			valeur=${ligne#*=}
+			valeur=${valeur#\"}
+			valeur=${valeur%\"}
+			valeur=${valeur#\'}
+			valeur=${valeur%\'}
+			[ "${#valeur}" -ge 24 ] && valeurs+=("$valeur")
+			;;
+		esac
+	done < <(grep -h -E '^[A-Z0-9_]*(PASSWORD|SECRET|TOKEN|_KEY)=' "$SECRETS_DIR"/*.env 2>/dev/null)
+	for role in "${ROLES[@]}"; do
+		while IFS= read -r valeur; do
+			case "$valeur" in "" | injoignable) continue ;; esac
+			[ "${#valeur}" -ge 16 ] && valeurs+=("$valeur")
+		done < <(texte_vm "$(fidfh_ip "$role")" "grep -hE '^[A-Z0-9_]*(PASSWORD|SECRET|TOKEN|_KEY)=' /opt/fidfh/*/.env 2>/dev/null | cut -d= -f2- | tr -d '\r'")
+	done
+	local fuites=0
+	if [ "${#valeurs[@]}" -gt 0 ]; then
+		fuites=$(git log --all -p | /usr/bin/grep -c -F -f <(printf '%s\n' "${valeurs[@]}") || true)
+	fi
+	case "$fuites" in
+	0) ok_test S1 "9 disques en LUKS2 sous LVM, racine dessus ; ${#valeurs[@]} secrets des piles absents de l'historique Git" ;;
+	*) echec S1 "$fuites ligne(s) de l'historique Git contiennent un secret des piles" ;;
+	esac
+}
+
+# arret_vm RÔLE DÉLAI : arrête la VM, la redémarre, attend SSH. Rend la durée en
+# secondes, ou « refuse » / « muette ».
+arret_vm() {
+	local vmid ip n=0 debut
+	read -r vmid ip <<<"$(fidfh_params "$1" | awk '{print $1, $4}')"
+	qm stop "$vmid" >/dev/null 2>&1
+	qm start "$vmid" >/dev/null 2>&1 || { echo refuse; return; }
+	debut=$(date +%s)
+	until joignable "$ip"; do
+		n=$((n + 1))
+		[ "$n" -lt $(($2 / 5)) ] || { echo muette; return; }
+		sleep 5
+	done
+	echo $(( $(date +%s) - debut))
+}
+
+t_S2() {
+	[ "$ARRETS" = 1 ] || { manuel S2 "non joué (--sans-arret) : il arrête la VM sfu"; return; }
+	local duree etat sortie code derniere
+	duree=$(arret_vm sfu 420)
+	case "$duree" in
+	refuse | muette) echec S2 "VM sfu arrêtée puis démarrée : $duree (console : qm terminal $(fidfh_params sfu | awk '{print $1}'))" ; return ;;
+	esac
+	# Personne n'a saisi de phrase : le volume a été ouvert par Clevis → Tang.
+	etat=$(dans_vm "$(fidfh_ip sfu)" 2>/dev/null <<'VM'
+periph=$(lsblk -nro PATH,FSTYPE | awk '$2 == "crypto_LUKS" { print $1; exit }')
+echo "$(cryptsetup token export "$periph" 2>/dev/null | grep -c '"type": *"clevis"') $(findmnt -nro SOURCE /)"
+VM
+)
+	case "$etat" in
+	[1-9]*' /dev/mapper/'*) ;;
+	*) echec S2 "après redémarrage : liaison Clevis ou racine non conforme [$etat]"; return ;;
+	esac
+	sortie=$(bash scripts/role.sh sfu "$FIDFH_ENV" 2>&1)
+	code=$?
+	derniere=${sortie##*$'\n'}
+	[ "$code" = 0 ] && [[ "$derniere" == *"ROLE sfu $FIDFH_ENV : OK"* ]] || { echec S2 "la pile sfu n'est pas revenue seule (code $code) : $derniere"; return; }
+	[ "$duree" -le 300 ] || { echec S2 "revenue en ${duree} s (plus de 300 s)"; return; }
+	ok_test S2 "VM sfu arrêtée durement : SSH en ${duree} s, déverrouillée par Clevis → Tang sans saisie, pile revenue seule"
+}
+
+t_S3() {
+	case "$MODE" in
+	tests) manuel S3 "se joue en deux temps : --armer-redemarrage, puis --suite-redemarrage après le retour de l'hôte" ;;
+	armer)
+		local role mauvais=""
+		for role in "${ROLES[@]}"; do
+			[ "$(qm config "$(fidfh_params "$role")" | awk '$1 == "onboot:" { print $2 }')" = 1 ] || mauvais="$mauvais $role"
+		done
+		if [ -n "$mauvais" ] || [ "$ARRETS" = 0 ]; then
+			echec S3 "redémarrage de l'hôte non armé : démarrage automatique absent pour :$mauvais"
+			return
+		fi
+		systemd-run --quiet --unit=fidfh-redemarrage-batterie --on-active=60 systemctl reboot &&
+			echo "  l'hôte redémarre dans une minute ; après son retour : bash tests/batterie/batterie.sh --suite-redemarrage"
+		;;
+	suite) S3_apres ;;
+	esac
+}
+
+# Second temps de S3 : chaque VM revient seule, et sa pile passe ses contrôles.
+S3_apres() {
+	local role ip n mauvais="" pile
+	for role in "${ROLES[@]}"; do
+		ip=$(fidfh_ip "$role")
+		n=0
+		until joignable "$ip"; do
+			n=$((n + 1))
+			[ "$n" -lt 120 ] || break
+			sleep 5
+		done
+		[ "$n" -lt 120 ] || { mauvais="$mauvais $role(non revenue)"; continue; }
+		pile=$(dans_vm_args "$ip" "$(fidfh_stack "$role")" "$role" 2>/dev/null <<'CONTROLE' || echo "injoignable"
+cd "/opt/fidfh/$1" || exit 1
+FIDFH_ROLE=$2 bash check.sh 2>&1 | grep -c -E 'ECHEC|ARRÊT'
+CONTROLE
+)
+		case "$pile" in
+		0) ;;
+		*) mauvais="$mauvais $role(${pile} lignes en échec)" ;;
+		esac
+	done
+	if [ -z "$mauvais" ]; then ok_test S3 "après le redémarrage de l'hôte : les 9 VM sont revenues seules (Clevis → Tang) et leurs piles passent leurs contrôles"
+	else echec S3 "après le redémarrage de l'hôte :$mauvais"; fi
+}
+
+t_S4() {
+	echec S4 "non encore automatisé : Tang coupé, VM redémarrée, phrase de secours par la console"
+}
+
+t_S5() {
+	local role ip mauvais=""
+	for role in "${ROLES[@]}"; do
+		ip=$(fidfh_ip "$role")
+		joignable "$ip" || { mauvais="$mauvais $role(clé refusée)"; continue; }
+		[[ $("${SSH_VM[@]}" -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive "bastien@$ip" true </dev/null 2>&1) == *"Permission denied (publickey"* ]] ||
+			mauvais="$mauvais $role(mot de passe proposé)"
+		[[ $("${SSH_VM[@]}" "root@$ip" true </dev/null 2>&1) == *"Permission denied (publickey"* ]] ||
+			mauvais="$mauvais $role(root accepté)"
+	done
+	if [ -z "$mauvais" ]; then ok_test S5 "9 VM : clé acceptée, mot de passe et root refusés"; else echec S5 "$mauvais"; fi
+}
+
+t_S6() {
+	local role res mauvais=""
+	for role in "${ROLES[@]}"; do
+		res=$(dans_vm "$(fidfh_ip "$role")" 2>/dev/null <<'VM' || echo "injoignable"
+mauvais=""
+sshd -T 2>/dev/null | awk '/^(passwordauthentication|permitrootlogin|kbdinteractiveauthentication) / { if ($2 != "no") mauvais = mauvais " sshd:" $1 "=" $2 }'
+for u in unattended-upgrades auditd fail2ban crowdsec crowdsec-firewall-bouncer nftables prometheus-node-exporter; do
+	etat=$(systemctl is-active "$u" 2>/dev/null)
+	[ "$etat" = active ] || mauvais="$mauvais $u:$etat"
+done
+[ "$(systemctl is-enabled unattended-upgrades 2>/dev/null)" = enabled ] || mauvais="$mauvais unattended:desactive"
+[ -s /etc/apt/apt.conf.d/52-fidfh-unattended ] || mauvais="$mauvais unattended-conf:absent"
+auditctl -l 2>/dev/null | grep -q identite || mauvais="$mauvais audit:regles-absentes"
+command -v lynis >/dev/null || mauvais="$mauvais lynis:absent"
+while read -r clef valeur; do
+	[ "$(sysctl -n "$clef" 2>/dev/null)" = "$valeur" ] || mauvais="$mauvais $clef=$(sysctl -n "$clef" 2>/dev/null)($valeur)"
+done < <(awk -F ' *= *' '/^[a-z]/ { print $1, $2 }' /etc/sysctl.d/60-fidfh.conf)
+echo "$mauvais"
+VM
+)
+		case "$res" in
+		"") ;;
+		*) mauvais="$mauvais ${role}[$res]" ;;
+		esac
+	done
+	# lynis : un passage par VM, en parallèle ; ses avertissements comptent.
+	local dossier_lynis avertissements
+	dossier_lynis=$(mktemp -d /dev/shm/fidfh-lynis.XXXXXX)
+	for role in "${ROLES[@]}"; do
+		(texte_vm "$(fidfh_ip "$role")" 'lynis audit system --quick >/dev/null 2>&1; grep -c "^warning\[\]=" /var/lib/lynis/report.dat 2>/dev/null || echo "?"' >"$dossier_lynis/$role") &
+	done
+	wait
+	for role in "${ROLES[@]}"; do
+		avertissements=$(<"$dossier_lynis/$role")
+		[ "$avertissements" = 0 ] || mauvais="$mauvais $role(lynis : $avertissements avertissement(s))"
+	done
+	find "$dossier_lynis" -type f -delete
+	rmdir "$dossier_lynis"
+	if [ -z "$mauvais" ]; then ok_test S6 "9 VM : sshd clés seules, mises à jour et audit actifs, sysctl conformes, lynis sans avertissement"
+	else echec S6 "$mauvais"; fi
+}
+
+# Conteneurs : ni privilège ni capacité d'administration, et jamais de
+# privilège nouveau (no-new-privileges). Exception nommée : un routeur NetBird
+# (pair de routage du VPN), qui gère une interface réseau.
+t_S7() {
+	local role ligne nom reste mauvais=""
+	for role in "${ROLES[@]}"; do
+		while IFS= read -r ligne; do
+			[ -n "$ligne" ] || continue
+			nom=$role:${ligne%% *}
+			reste=${ligne#* }
+			case "$reste" in *"priv=vrai"*) mauvais="$mauvais $nom(privilégié)" ;; esac
+			if [[ "$reste" == *caps=?(*,)"NET_ADMIN"* || "$reste" == *caps=?(*,)"SYS_ADMIN"* || "$reste" == *caps=?(*,)"SYS_PTRACE"* || "$reste" == *caps=?(*,)"DAC_READ_SEARCH"* ]]; then
+				case "$nom" in *:routeur-*) ;; *) mauvais="$mauvais $nom(capacités)" ;; esac
+			fi
+			[[ "$reste" == *"sec=no-new-privileges:true"* ]] || mauvais="$mauvais $nom(sans no-new-privileges)"
+		done < <(texte_vm "$(fidfh_ip "$role")" "docker ps -q | xargs -r docker inspect --format '{{.Name}} priv={{if .HostConfig.Privileged}}vrai{{else}}non{{end}} caps={{join .HostConfig.CapAdd \",\"}} sec={{join .HostConfig.SecurityOpt \",\"}}'" | sed 's|^/fidfh-[a-z]*-||' | sort)
+	done
+	if [ -z "$mauvais" ]; then ok_test S7 "tous les conteneurs : non privilégiés, sans capacité d'administration, no-new-privileges"
+	else echec S7 "$mauvais"; fi
+}
+
+t_S8() {
+	local res
+	res=$(texte_vm "$(fidfh_ip sfu)" '
+systemctl is-active fail2ban >/dev/null || { echo "fail2ban inactif"; exit; }
+fail2ban-client status sshd >/dev/null 2>&1 || { echo "jail sshd inactive"; exit; }
+fail2ban-client set sshd banip 203.0.113.10 >/dev/null || { echo "bannissement refuse"; exit; }
+avant=$(nft list ruleset 2>/dev/null | grep -c 203.0.113.10)
+fail2ban-client set sshd unbanip 203.0.113.10 >/dev/null
+apres=$(nft list ruleset 2>/dev/null | grep -c 203.0.113.10)
+echo "banni=$avant reste=$apres"; true')
+	case "$res" in
+	"banni="[1-9]*" reste=0")
+		if [ "$ARRETS" = 1 ] && [ "${RESULTAT[S2]:-}" != OK ]; then
+			echec S8 "bannissement et débannissement corrects, mais S2 n a pas été passé : le redémarrage n est pas prouvé"
+		else
+			ok_test S8 "fail2ban actif après le redémarrage de S2 ; bannissement posé dans nftables, puis levé"
+		fi ;;
+	*) echec S8 "fail2ban : $res" ;;
+	esac
+}
+
+t_S9() {
+	local role res mauvais="" valide avant parefeu apres scan
+	for role in "${ROLES[@]}"; do
+		res=$(texte_vm "$(fidfh_ip "$role")" '
+valide=$(cscli bouncers list -o raw 2>/dev/null | grep -c -E ",validated,|[0-9]{4}-[0-9]{2}-[0-9]{2}T" || true)
+cscli decisions add --ip 203.0.113.10 --duration 4h >/dev/null 2>&1 || { echo "$valide decision-refusee"; exit; }
+avant=$(cscli decisions list -o raw 2>/dev/null | grep -c 203.0.113.10 || true)
+parefeu=$(nft list ruleset 2>/dev/null | grep -c 203.0.113.10 || true)
+cscli decisions delete --ip 203.0.113.10 >/dev/null 2>&1
+apres=$(cscli decisions list -o raw 2>/dev/null | grep -c 203.0.113.10 || true)
+echo "$valide $avant $parefeu $apres"; true')
+		read -r valide avant parefeu apres <<<"$res"
+		[ "${valide:-0}" -ge 1 ] && [ "$avant" = 1 ] && [ "${parefeu:-0}" -ge 1 ] && [ "$apres" = 0 ] ||
+			mauvais="$mauvais $role(bouncers valides $valide, décision $avant, pare-feu $parefeu, reste $apres)"
+	done
+	# Un scan HTTP venu d'Internet doit donner une décision : le journal d'accès
+	# du proxy de la DMZ est lu par CrowdSec (acquis.yaml).
+	scan=$(texte_vm "$(fidfh_ip proxy)" "grep -c 'caddy' /etc/crowdsec/acquis.yaml 2>/dev/null")
+	[ -z "$mauvais" ] || { echec S9 "$mauvais"; return; }
+	[ "${scan:-0}" -ge 1 ] || { echec S9 "bouncers et décisions corrects sur les 9 VM ; aucun journal HTTP lu par CrowdSec sur le proxy : un scan n y est pas détecté"; return; }
+	ok_test S9 "CrowdSec : bouncer valide et décision de test appliquée puis levée sur les 9 VM ; journal du proxy lu (scan HTTP détectable)"
+}
+
+# === Réseau et pare-feu ===========================================================
+t_R1() {
+	local traductions autres
+	traductions=$(iptables -t nat -S FIDFH_DNAT | grep -c -- '--to-destination')
+	autres=$(iptables -t nat -S PREROUTING | grep -- '--to-destination' | grep -v -c -E -- "--to-destination ($(fidfh_ip proxy)|$(fidfh_ip sfu)):" || true)
+	if [ "$traductions" != 4 ] || [ "$autres" != 0 ]; then
+		echec R1 "traductions publiées : $traductions (4 attendues), $autres vers une autre machine"
+	else
+		manuel R1 "traductions de l'hôte conformes (80, 443, UDP 40000-40003 vers proxy et SFU ; aucune autre) ; le scan depuis Internet se joue du poste : bash tests/batterie/depuis-le-poste.sh"
+	fi
+}
+
+t_R2() {
+	local app code mauvais=""
+	for app in id extranet formations chat visio; do
+		code=$(code_chemin "https://$(fidfh_fqdn "$app")/" --resolve "$(fidfh_fqdn "$app"):443:$IP_PUBLIQUE")
+		[ "$code" = 403 ] || mauvais="$mauvais $app($code)"
+	done
+	if [ -z "$mauvais" ]; then ok_test R2 "accès direct à l'adresse IP avec le nom falsifié : refusé (403) sur les 5 noms servis par Cloudflare"
+	else echec R2 "$mauvais"; fi
+}
+
+# cibles_interdites : ce qu'une VM de la DMZ ne doit pas atteindre (interne,
+# supervision, SSH et console de l'hôte).
+cibles_interdites() {
+	local role
+	for role in vpn frappe-int drupal-int monitoring; do
+		printf '%s:22 %s:8080 ' "$(fidfh_ip "$role")" "$(fidfh_ip "$role")"
+	done
+	printf '%s:443 %s:3000 %s:9090 %s:9093 %s:9100 ' "$(fidfh_ip vpn)" "$(fidfh_ip monitoring)" "$(fidfh_ip monitoring)" "$(fidfh_ip monitoring)" "$(fidfh_ip monitoring)"
+	printf '%s:22 %s:8006' "$(fidfh_ip vpn | cut -d. -f1-3).1" "$(fidfh_ip vpn | cut -d. -f1-3).1"
+}
+
+t_R3() {
+	local source ouverts mauvais=""
+	for source in "${DMZ[@]}"; do
+		ouverts=$(sonde "$(fidfh_ip "$source")" "$(cibles_interdites)")
+		case "$ouverts" in
+		aucun) ;;
+		*) mauvais="$mauvais $source →$ouverts" ;;
+		esac
+	done
+	if [ -z "$mauvais" ]; then ok_test R3 "depuis les 5 VM de la DMZ : aucun port de l'interne, de la supervision, ni SSH ou console de l'hôte n'est atteignable"
+	else echec R3 "atteignables :$mauvais"; fi
+}
+
+t_R4() {
+	# « source cible attendu » : un port publié ne s'ouvre qu'à sa source.
+	local cas source cible attendu ligne ouverts mauvais=""
+	cas=$(
+		for role in "${ROLES[@]}"; do printf 'monitoring %s:9100 ouvert\n' "$(fidfh_ip "$role")"; done
+		printf '%s\n' \
+			"drupal $(fidfh_ip keycloak):8080 ferme" "drupal $(fidfh_ip frappe):8080 ferme" "drupal $(fidfh_ip keycloak):8081 ferme" "drupal $(fidfh_ip keycloak):9100 ferme" \
+			"proxy $(fidfh_ip keycloak):8080 ouvert" "proxy $(fidfh_ip frappe):8080 ouvert" "proxy $(fidfh_ip drupal):8080 ouvert" "proxy $(fidfh_ip keycloak):9100 ferme" "proxy $(fidfh_ip keycloak):8081 ferme" \
+			"frappe-int $(fidfh_ip drupal-int):8080 ferme" "frappe-int $(fidfh_ip monitoring):3000 ferme" "frappe-int $(fidfh_ip frappe-int):8080 ferme" \
+			"vpn $(fidfh_ip frappe-int):8080 ouvert" "vpn $(fidfh_ip drupal-int):8080 ouvert" "vpn $(fidfh_ip monitoring):3000 ouvert" \
+			"drupal-int $(fidfh_ip frappe-int):8080 ferme" "drupal-int $(fidfh_ip monitoring):9090 ferme"
+	)
+	declare -A vu=()
+	while read -r source cible attendu; do
+		[ -n "$source" ] || continue
+		if [ -z "${vu[$source]+x}" ]; then
+			vu[$source]=$(sonde "$(fidfh_ip "$source")" "$(awk -v s="$source" '$1 == s { print $2 }' <<<"$cas" | tr '\n' ' ')")
+		fi
+		case " ${vu[$source]} " in
+		*" $cible "*) ligne=ouvert ;;
+		*) ligne=ferme ;;
+		esac
+		[ "$ligne" = "$attendu" ] || mauvais="$mauvais $source→$cible($ligne, attendu $attendu)"
+	done <<<"$cas"
+	if [ -z "$mauvais" ]; then ok_test R4 "$(wc -l <<<"$cas") cas : chaque port publié n'est joignable que de sa source ; les exporteurs des 9 VM, de la supervision"
+	else echec R4 "$mauvais"; fi
+}
+
+# t_R5 : la zone publique vaut le fichier des noms de l'environnement. Le
+# jeton Cloudflare, s'il est posé sur l'hôte, est lu par le script DNS dans un
+# sous-shell : il ne s'affiche pas et ne passe par aucun argument.
+t_R5() {
+	local rapport resolus
+	rapport=$(
+		cd dns
+		if [ -f "$SECRETS_DIR/cloudflare.env" ]; then
+			set -a
+			. "$SECRETS_DIR/cloudflare.env"
+			set +a
+			python3 -I - "$FIDFH_ENV" <<'PY'
+import os, sys
+sys.path.insert(0, ".")
+import cloudflare_dns as c
+
+env = sys.argv[1]
+api = c.Cloudflare(os.environ.get("CF_API_TOKEN", ""), os.environ.get("CF_ZONE_ID", getattr(c, "DEFAULT_ZONE", "")))
+zone = api.records()
+plan = c.compare(zone, c.load_records(f"records.{env}.json"))
+noms = {r["name"].lower().rstrip(".") for r in zone}
+sans_objet = sorted(n for n in noms if n.endswith(".sidfh.org") or n == "formation.fidfh.org")
+internes = [n for n in ("intranet", "suite", "monitoring") if f"test-{n}.fidfh.org" in noms]
+if plan.get("create") or plan.get("update") or plan.get("duplicate") or sans_objet or internes:
+	print(f"zone à créer {len(plan.get('create', []))}, à mettre à jour {len(plan.get('update', []))}, doublons {len(plan.get('duplicate', []))} ; noms sans objet {sans_objet} ; noms internes publiés {internes}")
+else:
+	print("conforme")
+PY
+		else
+			echo "jeton Cloudflare absent de l'hôte ($SECRETS_DIR/cloudflare.env)"
+		fi
+	) || rapport="API Cloudflare injoignable ou jeton refusé"
+	resolus=$(for role in intranet suite monitoring; do getent hosts "$(fidfh_fqdn "$role")" | wc -l; done | awk '{s += $1} END {print s + 0}')
+	if [ "$rapport" = conforme ] && [ "$resolus" = 0 ]; then
+		ok_test R5 "zone Cloudflare conforme au fichier des noms $FIDFH_ENV (formations seul, aucune coquille), aucun nom interne résolu publiquement"
+	else
+		echec R5 "$rapport ; noms internes résolus publiquement : $resolus"
+	fi
+}
+
+t_R6() {
+	local app code mauvais=""
+	for app in id extranet formations chat; do
+		code=$(code_chemin "http://$(fidfh_fqdn "$app")/")
+		[ "$code" = 301 ] || mauvais="$mauvais $app(http→$code)"
+	done
+	for app in sfu vpn; do
+		code=$(code_chemin "http://$(fidfh_fqdn "$app")/")
+		case "$code" in 301 | 302 | 307 | 308) ;; *) mauvais="$mauvais $app(http→$code)" ;; esac
+	done
+	for app in id vpn; do
+		curl -s -o /dev/null -m 10 --tls-max 1.1 "https://$(fidfh_fqdn "$app")/" && mauvais="$mauvais $app(TLS 1.1 accepté)"
+		code=$(code_chemin "https://$(fidfh_fqdn "$app")/" --tlsv1.2 --tls-max 1.2)
+		case "$code" in 2?? | 3?? | 4??) ;; *) mauvais="$mauvais $app(TLS 1.2 → $code)" ;; esac
+	done
+	code=$(code_chemin "https://$(fidfh_fqdn id)/admin/realms/fidfh-public/")
+	if [ "$code" != 403 ]; then mauvais="$mauvais console Publique(hors VPN→$code)"; fi
+	code=$(code_chemin "https://$(fidfh_fqdn id)/admin/" --resolve "$(fidfh_fqdn id):443:$(fidfh_ip proxy)")
+	if [ "$code" != 403 ]; then mauvais="$mauvais console Publique(depuis la DMZ→$code)"; fi
+	code=$(code_chemin "https://$(fidfh_fqdn vpn)/auth/admin/" --resolve "$(fidfh_fqdn vpn):443:$(fidfh_ip vpn-dmz)")
+	if [ "$code" != 403 ]; then mauvais="$mauvais console Interne(depuis la DMZ→$code)"; fi
+	if [ -z "$mauvais" ]; then ok_test R6 "HTTP renvoyé vers HTTPS sur les 7 noms, TLS 1.1 refusé et 1.2 accepté (Cloudflare et Caddy), consoles Keycloak refusées hors VPN"
+	else echec R6 "$mauvais"; fi
+}
+
+# === SSO, applications, visio, interne, supervision ===============================
+. "$ICI/applications.sh"
+. "$ICI/interne.sh"
+
+# === Déroulé ----------------------------------------------------------------------
+if [ "$MODE" = armer ]; then
+	t_S3
+	[ "${RESULTAT[S3]:-}" != ECHEC ]
+	exit
+fi
+
+echo "== Batterie $FIDFH_ENV — $(date '+%Y-%m-%d %H:%M:%S') — $(grep -c '' "$FICHIER" 2>/dev/null || echo 0) ligne(s) déjà notée(s) dans $(basename "$FICHIER")"
+for jeu in "${JEUX[@]}"; do
+	if [ "${RESULTAT[$jeu]:-}" = OK ]; then continue; fi
+	if ! "t_$jeu" 2>/dev/null; then
+		echec "$jeu" "test interrompu par une erreur interne"
+	fi
+done
+effacer_pots
+
+declare -A NOMBRE=([OK]=0 [ECHEC]=0 [MANUEL]=0 [ABSENT]=0)
+non_joues=0
+for jeu in "${TOUS[@]}"; do
+	etat=${RESULTAT[$jeu]:-NONJOUE}
+	case "$etat" in
+	OK | ECHEC | MANUEL | ABSENT) NOMBRE[$etat]=$((NOMBRE[$etat] + 1)) ;;
+	*) non_joues=$((non_joues + 1)) ;;
+	esac
+done
+lignes=$(grep -c '' "$FICHIER" 2>/dev/null || echo 0)
+echo "== Bilan : ${NOMBRE[OK]}/39 OK — ${NOMBRE[ECHEC]} en échec, ${NOMBRE[MANUEL]} manuels, ${NOMBRE[ABSENT]} absents, $non_joues non joués ($lignes ligne(s) dans $(basename "$FICHIER"))"
+for jeu in "${TOUS[@]}"; do
+	etat=${RESULTAT[$jeu]:-NONJOUE}
+	if [ "$etat" != OK ]; then printf '   %-4s %s\n' "$jeu" "$etat"; fi
+done
+if [ "${NOMBRE[OK]}" != 39 ]; then exit 1; fi
+if [ "$lignes" != 39 ]; then
+	echo "   39 OK, mais sur $lignes lignes : pas une passe complète. Rejouer toute la batterie dans un nouveau fichier."
+	exit 1
+fi
+echo "   PASSE COMPLÈTE : 39 tests OK — $FICHIER"

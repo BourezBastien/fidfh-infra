@@ -1,0 +1,238 @@
+# shellcheck shell=bash
+#
+# tests/batterie/applications.sh — tests A1 à A9 (connexion unique et
+# applications) et V1 à V5 (visio) de la batterie. Chargé par batterie.sh, qui
+# fournit les fonctions d'accès (code_chemin, ou_chemin, se_connecter, demande,
+# kcadmin…) et les quatre façons de noter un test.
+
+EMETTEUR_PUBLIC="https://$(fidfh_fqdn id)/realms/fidfh-public/protocol/openid-connect/auth"
+EMETTEUR_INTERNE="https://$(fidfh_fqdn vpn)/auth/realms/fidfh-interne/protocol/openid-connect/auth"
+REALM_PUBLIC=fidfh-public
+
+# vers_fournisseur NOM ÉMETTEUR CLIENT [ADRESSE] : un visiteur de l'application
+# est-il renvoyé vers le fournisseur d'identité, avec l'identifiant du client ?
+# Rend « 302 CLIENT » si oui, sinon ce qui a été reçu (jamais la chaîne
+# complète du renvoi, qui porte l'état de la requête).
+vers_fournisseur() {
+	local nom=$1 emetteur=$2 client=$3 adresse=${4:-} code localisation
+	code=$(code_chemin "https://$nom/" ${adresse:+--resolve "$nom:443:$adresse"})
+	localisation=$(ou_chemin "https://$nom/" ${adresse:+--resolve "$nom:443:$adresse"})
+	if [ "$code" = 302 ] && [[ "$localisation" == "$emetteur?"*"client_id=$client"* ]]; then
+		echo "302 $client"
+	else
+		echo "code $code, renvoi « ${localisation%%\?*} »"
+	fi
+}
+
+t_A1() {
+	local r
+	r=$(vers_fournisseur "$(fidfh_fqdn formations)" "$EMETTEUR_PUBLIC" frappe_public)
+	[[ "$r" == "302 frappe_public" ]] && ok_test A1 "formations : un visiteur est renvoyé vers Keycloak Public (client frappe_public)" || echec A1 "formations : $r"
+}
+
+t_A2() {
+	local r
+	r=$(vers_fournisseur "$(fidfh_fqdn chat)" "$EMETTEUR_PUBLIC" frappe_public)
+	[[ "$r" == "302 frappe_public" ]] && ok_test A2 "chat : un visiteur est renvoyé vers Keycloak Public (client frappe_public)" || echec A2 "chat : $r"
+}
+
+t_A3() {
+	local r
+	r=$(vers_fournisseur "$(fidfh_fqdn extranet)" "$EMETTEUR_PUBLIC" drupal_extranet)
+	[[ "$r" == "302 drupal_extranet" ]] && ok_test A3 "extranet : un visiteur est renvoyé vers Keycloak Public (client drupal_extranet)" || echec A3 "extranet : $r"
+}
+
+t_A4() {
+	local r1 r2 r3
+	r1=$(vers_fournisseur "$(fidfh_fqdn intranet)" "$EMETTEUR_INTERNE" drupal_intranet "$(fidfh_ip vpn)")
+	r2=$(vers_fournisseur "$(fidfh_fqdn suite)" "$EMETTEUR_INTERNE" frappe_interne "$(fidfh_ip vpn)")
+	r3=$(vers_fournisseur "$(fidfh_fqdn visio)" "$EMETTEUR_PUBLIC" frappe_public)
+	[[ "$r1" == "302 drupal_intranet" && "$r2" == "302 frappe_interne" ]] || { echec A4 "intranet : $r1 ; suite : $r2"; return; }
+	[[ "$r3" == "302 frappe_public" ]] || { echec A4 "intranet et suite conformes ; visio : $r3"; return; }
+	ok_test A4 "intranet et suite : renvoyés vers Keycloak Interne ; visio : renvoyée vers Keycloak Public"
+}
+
+t_A5() {
+	local mdp r mauvais=""
+	mdp=$(mot_de_passe_test keycloak)
+	[ -n "$mdp" ] && [ "$mdp" != injoignable ] || { echec A5 "mot de passe du compte de test alice introuvable dans la pile keycloak"; return; }
+	effacer_pots
+	# formations : une seule saisie, retour à la page demandée, session d'alice.
+	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" alice "$mdp")
+	[[ "$r" == *'"code": 200'* && "$r" == *'"chemin": "/courses"'* && "$r" == *'"saisies": 1'* ]] || mauvais="$mauvais formations(${r:0:200})"
+	connecte_comme "$POT_A" "$(fidfh_fqdn formations)" alice@fidfh.org || mauvais="$mauvais formations(sans session)"
+	# chat et extranet : plus aucune saisie, la session Keycloak sert ; une session par site.
+	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn chat)/app" alice "$mdp")
+	[[ "$r" == *'"saisies": 0'* && "$r" == *'"hote": "'"$(fidfh_fqdn chat)"'"'* ]] || mauvais="$mauvais chat(${r:0:200})"
+	connecte_comme "$POT_A" "$(fidfh_fqdn chat)" alice@fidfh.org || mauvais="$mauvais chat(sans session)"
+	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn extranet)/" alice "$mdp")
+	[[ "$r" == *'"saisies": 0'* && "$r" == *'"hote": "'"$(fidfh_fqdn extranet)"'"'* ]] || mauvais="$mauvais extranet(${r:0:200})"
+	# extranet : un visiteur connecté qui demande la page de connexion est
+	# renvoyé vers l'accueil.
+	[[ "$(demande "$POT_A" "https://$(fidfh_fqdn extranet)/user/login" FIDFH_SUIVRE=non)" == *'"location_chemin": "/"'* ]] || mauvais="$mauvais extranet(sans session)"
+	effacer_pots
+	[ -z "$mauvais" ] && ok_test A5 "alice : une seule saisie ouvre formations (retour à la page demandée), puis chat et extranet (session unique)" || echec A5 "$mauvais"
+}
+
+# profils_frappe SITE : Role Profile d'alice sur un site Frappe, séparés par des
+# virgules (le nom du site est un argument du script, jamais dans son texte).
+profils_frappe() {
+	dans_vm_args "$(fidfh_ip frappe)" "$1" 2>/dev/null <<'PROFILS' | tr -d "[]' " | tr '\n' ',' || echo injoignable
+cd /opt/fidfh/frappe || exit 1
+docker compose exec -T backend bench --site "$1" execute frappe.get_all --kwargs '{"doctype": "User Role Profile", "parent": "alice@fidfh.org", "pluck": "role_profile"}' 2>/dev/null | tail -n 1
+PROFILS
+}
+
+# reglage_frappe SITE DOCTYPE CHAMP : valeur d'un réglage d'un site Frappe.
+reglage_frappe() {
+	dans_vm_args "$(fidfh_ip frappe)" "$1" "$2" "$3" 2>/dev/null <<'FRAPPE' | tail -n 1 || echo injoignable
+cd /opt/fidfh/frappe || exit 1
+docker compose exec -T backend bench --site "$1" execute frappe.db.get_single_value --kwargs "{\"doctype\": \"$2\", \"fieldname\": \"$3\"}" 2>/dev/null
+FRAPPE
+}
+
+# supprimer_utilisateur_frappe SITE NOM : retire un compte de test d'un site.
+supprimer_utilisateur_frappe() {
+	dans_vm_args "$(fidfh_ip frappe)" "$1" "$2" <<'FRAPPE' >/dev/null 2>&1 || true
+cd /opt/fidfh/frappe || exit 1
+docker compose exec -T backend bench --site "$1" execute frappe.delete_doc --kwargs "{\"doctype\": \"User\", \"name\": \"$2\"}" >/dev/null 2>&1 || true
+docker compose exec -T backend bench --site "$1" execute frappe.db.commit >/dev/null 2>&1 || true
+FRAPPE
+}
+
+t_A6() {
+	local mdp uid gid avant apres reapres mauvais=""
+	mdp=$(mot_de_passe_test keycloak)
+	uid=$(kcadmin keycloak get users -r "$REALM_PUBLIC" -q username=alice --fields id | identifiants | head -n 1)
+	gid=$(kcadmin keycloak get groups -r "$REALM_PUBLIC" --fields id,name | python3 -c '
+import json, sys
+bruts = sys.stdin.read().strip()
+try:
+	d = json.loads(bruts)
+	d = d if isinstance(d, list) else [d]
+except ValueError:
+	d = [json.loads(ligne) for ligne in bruts.splitlines() if ligne.strip()]
+print(next((o["id"] for o in d if o.get("name") == "lms-student"), ""))')
+	[ -n "$uid" ] && [ -n "$gid" ] || { echec A6 "alice ou le groupe lms-student introuvable dans Keycloak Public"; return; }
+	effacer_pots
+	se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" alice "$mdp" >/dev/null
+	avant=$(profils_frappe "$(fidfh_fqdn formations)")
+	# Le groupe est retiré ; une nouvelle connexion (autre navigateur) doit
+	# retirer le profil, puis le rendre quand le groupe revient.
+	kcadmin keycloak remove "users/$uid/groups/$gid" -r "$REALM_PUBLIC" >/dev/null
+	se_connecter "$POT_B" "https://$(fidfh_fqdn formations)/courses" alice "$mdp" >/dev/null
+	apres=$(profils_frappe "$(fidfh_fqdn formations)")
+	kcadmin keycloak add-element "users/$uid/groups" -r "$REALM_PUBLIC" --value "$gid" >/dev/null
+	effacer_pots
+	se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" alice "$mdp" >/dev/null
+	reapres=$(profils_frappe "$(fidfh_fqdn formations)")
+	effacer_pots
+	[[ "$avant" == *"FIDFH Student,"* ]] || mauvais="$mauvais groupe présent → profils « $avant »"
+	[[ "$apres" != *"FIDFH Student"* ]] || mauvais="$mauvais groupe retiré → profils « $apres »"
+	[[ "$reapres" == *"FIDFH Student,"* ]] || mauvais="$mauvais groupe rendu → profils « $reapres »"
+	[ -z "$mauvais" ] && ok_test A6 "groupes Keycloak → Role Profile Frappe : donné, retiré à la connexion suivant le retrait, rendu" || echec A6 "$mauvais"
+}
+
+t_A7() {
+	local site chemin code corps mauvais="" mdp
+	# Le paramètre de contournement ne garde que la page de connexion : toute
+	# autre page d'un visiteur part vers Keycloak.
+	for site in formations chat; do
+		for chemin in "/?no_sso=1" "/login" "/login?no_sso=1&redirect-to=/app" "/courses" "/about"; do
+			code=$(code_chemin "https://$(fidfh_fqdn "$site")$chemin")
+			[ "$code" = 302 ] || mauvais="$mauvais $site$chemin($code)"
+		done
+	done
+	# Le mot de passe local est refusé par réglage du site, et ne suffit pas.
+	for site in formations chat; do
+		[ "$(reglage_frappe "$(fidfh_fqdn "$site")" "System Settings" disable_user_pass_login)" = 1 ] || mauvais="$mauvais $site(mot de passe local non désactivé)"
+		[ "$(reglage_frappe "$(fidfh_fqdn "$site")" "Website Settings" disable_signup)" = 1 ] || mauvais="$mauvais $site(inscription locale non désactivée)"
+	done
+	mdp=$(mot_de_passe_test keycloak)
+	effacer_pots
+	corps=$(demande "$POT_A" "https://$(fidfh_fqdn formations)/api/method/login" FIDFH_METHODE=POST FIDFH_CORPS="usr=alice@fidfh.org&pwd=$mdp" FIDFH_SUIVRE=non)
+	[[ "$corps" == *'"code": 4'* ]] || mauvais="$mauvais mot-de-passe-local(${corps:0:120})"
+	connecte_comme "$POT_A" "$(fidfh_fqdn formations)" alice@fidfh.org && mauvais="$mauvais mot-de-passe-local(session ouverte)"
+	effacer_pots
+	# L'extranet : inscription, mot de passe oublié, départs vers Keycloak et
+	# retour de rappel sans session, tous fermés à un visiteur.
+	for chemin in /user/register /user/password /openid-connect/keycloak "/openid-connect/callback?code=x&state=y&client=keycloak"; do
+		code=$(code_chemin "https://$(fidfh_fqdn extranet)$chemin")
+		[ "$code" = 403 ] || mauvais="$mauvais extranet$chemin($code)"
+	done
+	code=$(code_chemin "https://$(fidfh_fqdn extranet)/user/login")
+	[ "$code" = 302 ] || mauvais="$mauvais extranet/user/login($code)"
+	[ -z "$mauvais" ] && ok_test A7 "contournements fermés : paramètre de contournement, pages profondes, mot de passe local, inscription, formulaires et rappel de l'extranet" || echec A7 "$mauvais"
+}
+
+t_A8() {
+	local mdp_bob nom=batterie-sans-groupe uid r mauvais=""
+	mdp_bob=$(openssl rand -hex 16)
+	# Un compte sans aucun groupe, créé le temps du test dans Keycloak Public.
+	kcadmin keycloak create users -r "$REALM_PUBLIC" -s "username=$nom" -s enabled=true -s emailVerified=true -s firstName=Batterie -s lastName=SansGroupe -s "email=$nom@fidfh.org" >/dev/null || { echec A8 "création du compte de test refusée par Keycloak"; return; }
+	uid=$(kcadmin keycloak get users -r "$REALM_PUBLIC" -q "username=$nom" --fields id | identifiants | head -n 1)
+	printf '%s\n' "$mdp_bob" | kcadmin keycloak set-password -r "$REALM_PUBLIC" --username "$nom" --new-password @secret >/dev/null || { echec A8 "mot de passe du compte de test refusé par Keycloak"; return; }
+	effacer_pots
+	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" "$nom" "$mdp_bob")
+	[[ "$r" == *'"refus": true'* ]] || mauvais="$mauvais formations(${r:0:160})"
+	connecte_comme "$POT_A" "$(fidfh_fqdn formations)" "$nom@fidfh.org" && mauvais="$mauvais formations(session ouverte)"
+	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn chat)/app" "$nom" "$mdp_bob")
+	[[ "$r" == *'"refus": true'* ]] || mauvais="$mauvais chat(${r:0:160})"
+	connecte_comme "$POT_A" "$(fidfh_fqdn chat)" "$nom@fidfh.org" && mauvais="$mauvais chat(session ouverte)"
+	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn extranet)/" "$nom" "$mdp_bob")
+	[[ "$r" == *'"code": 403'* ]] || mauvais="$mauvais extranet(${r:0:160})"
+	[[ "$(demande "$POT_A" "https://$(fidfh_fqdn extranet)/user/login" FIDFH_SUIVRE=non)" == *'"location_chemin": "/"'* ]] && mauvais="$mauvais extranet(session ouverte)"
+	effacer_pots
+	unset mdp_bob
+	[ -n "$uid" ] && kcadmin keycloak delete "users/$uid" -r "$REALM_PUBLIC" >/dev/null
+	supprimer_utilisateur_frappe "$(fidfh_fqdn formations)" "$nom@fidfh.org"
+	supprimer_utilisateur_frappe "$(fidfh_fqdn chat)" "$nom@fidfh.org"
+	[ -z "$mauvais" ] && ok_test A8 "un compte sans groupe requis : connexion refusée sur formations, chat et extranet, sans session" || echec A8 "$mauvais"
+}
+
+t_A9() {
+	local mdp r1 r2 r3 mauvais=""
+	mdp=$(mot_de_passe_test keycloak)
+	effacer_pots
+	se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" alice "$mdp" >/dev/null
+	connecte_comme "$POT_A" "$(fidfh_fqdn formations)" alice@fidfh.org || { effacer_pots; echec A9 "la connexion préalable a échoué"; return; }
+	# La déconnexion ferme la session du site, puis celle de Keycloak après
+	# sa confirmation.
+	r1=$(demande "$POT_A" "https://$(fidfh_fqdn formations)/api/method/logout" FIDFH_SUIVRE=non)
+	[[ "$r1" == *'"code": 302'* && "$r1" == *'logout'* ]] || mauvais="$mauvais déconnexion(${r1:0:160})"
+	envoie_formulaire "$POT_A" "https://$(fidfh_fqdn id)/realms/fidfh-public/protocol/openid-connect/logout?client_id=frappe_public&post_logout_redirect_uri=https%3A%2F%2F$(fidfh_fqdn formations)%2Flogin" confirmLogout >/dev/null 2>&1
+	[[ "$(demande "$POT_A" "https://$(fidfh_fqdn formations)/api/method/frappe.auth.get_logged_user" FIDFH_SUIVRE=non FIDFH_CHERCHER='Guest')" == *'"cherche": true'* ]] || mauvais="$mauvais session-du-site(ouverte)"
+	r2=$(se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/app" alice "")
+	[[ "$r2" == *'"formulaire_connexion": true'* ]] || mauvais="$mauvais session-Keycloak(rouverte : ${r2:0:160})"
+	# Cas limites : un retour sans état valable est refusé, sans boucle ; la
+	# page de connexion d'un visiteur finit sur le formulaire de Keycloak.
+	r3=$(demande "$POT_B" "https://$(fidfh_fqdn formations)/api/method/frappe.integrations.oauth2_logins.login_via_keycloak?code=x&state=y")
+	[[ "$r3" == *'"code": 417'* && "$r3" == *'"boucle": false'* ]] || mauvais="$mauvais retour-falsifié(${r3:0:160})"
+	r3=$(demande "$POT_B" "https://$(fidfh_fqdn formations)/login")
+	[[ "$r3" == *'"boucle": false'* && "$r3" == *'"formulaire_connexion": true'* ]] || mauvais="$mauvais visiteur-à-la-connexion(${r3:0:200})"
+	effacer_pots
+	[ -z "$mauvais" ] && ok_test A9 "déconnexion : session du site et de Keycloak fermées, le mot de passe est redemandé ; retours falsifiés refusés sans boucle" || echec A9 "$mauvais"
+}
+
+# === Visio ========================================================================
+# livree_visio : le site de la visio répond-il (plus d'erreur « site inconnu ») ?
+livree_visio() { [ "$(code_chemin "https://$(fidfh_fqdn visio)/meet/une-salle")" != 404 ]; }
+
+t_V1() {
+	local r
+	livree_visio || { absent V1 "le site de la visio (Frappe Suite) n'est pas déployé"; return; }
+	# Un visiteur qui demande la racine part vers Keycloak ; le lien d'invité
+	# d'une salle reste ouvert.
+	r=$(vers_fournisseur "$(fidfh_fqdn visio)" "$EMETTEUR_PUBLIC" frappe_public)
+	[[ "$r" == "302 frappe_public" ]] || { echec V1 "visio : $r"; return; }
+	code=$(code_chemin "https://$(fidfh_fqdn visio)/meet/une-salle")
+	case "$code" in
+	200) ok_test V1 "visio : visiteur renvoyé vers Keycloak ; le lien d'invité d'une salle est servi sans compte" ;;
+	*) echec V1 "lien d'invité /meet/une-salle : code $code" ;;
+	esac
+}
+
+t_V2() { livree_visio && echec V2 "site livré : admission d'un invité par son prénom à écrire" || absent V2 "le site de la visio (Frappe Suite) n'est pas déployé"; }
+t_V3() { livree_visio && echec V3 "site livré : salle d'attente à écrire" || absent V3 "le site de la visio (Frappe Suite) n'est pas déployé"; }
+t_V4() { livree_visio && echec V4 "site livré : création de réunion refusée à un visiteur à écrire" || absent V4 "le site de la visio (Frappe Suite) n'est pas déployé"; }
+t_V5() { livree_visio && echec V5 "site livré : visio interne sous VPN à écrire" || absent V5 "le site de la visio (Frappe Suite) n'est pas déployé"; }
