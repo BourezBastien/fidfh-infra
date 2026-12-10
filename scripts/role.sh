@@ -106,6 +106,25 @@ else
 	done
 fi
 echo "  VM joignable : SSH par clé, sudo sans mot de passe"
+# Démarrage automatique : après un redémarrage ou un retour de courant de
+# l'hôte, chaque VM revient seule — son disque est déverrouillé par Clevis
+# auprès du Tang de l'hôte, qui est levé avant les machines (pve.sh). L'ordre
+# suit les dépendances : qui sert (proxy), qui identifie (keycloak, puis vpn),
+# les applications, la supervision en dernier ; dix secondes avant la suivante
+# (documentation Proxmox, « Startup and Shutdown Order » : à ordre égal, les VM
+# partent par numéro croissant).
+case "$ROLE" in
+proxy) ordre=10 ;;
+keycloak) ordre=20 ;;
+vpn) ordre=30 ;;
+frappe | drupal | sfu) ordre=40 ;;
+frappe-int | drupal-int) ordre=50 ;;
+monitoring) ordre=60 ;;
+esac
+if [ "$(qm config "$VMID" | awk '$1 == "onboot:" { print $2 }')" != 1 ]; then
+	etape "Démarrage automatique activé (ordre $ordre) : la VM revient après un redémarrage de l'hôte"
+fi
+qm set "$VMID" --onboot 1 --startup "order=$ordre,up=10" >/dev/null
 # Au premier démarrage, cloud-init puis les mises à jour automatiques peuvent
 # encore tenir les verrous d'apt : on les attend plutôt que d'échouer dessus.
 vm_ssh "sh -c 'timeout 420 cloud-init status --wait >/dev/null 2>&1 || true; timeout 600 apt-get -qq -o DPkg::Lock::Timeout=540 update >/dev/null 2>&1 || true'"
