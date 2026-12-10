@@ -78,10 +78,16 @@ wait_healthy 180 >/dev/null || { docker compose ps --all >&2; die "des conteneur
 echo "  pile levée"
 
 etape "Sites (connexion obligatoire par Keycloak)"
+# « nom public|applications installées ». La visio (Frappe Suite, Meet) n'est
+# pas là : suite v0.1.0 demande pnpm (fichier de verrou et espaces de travail
+# « workspace:* »), que bench n'utilise pas — il lance yarn dans chaque
+# application, qui ne trouve pas « @suite/collab-client ». L'image ne peut pas
+# être construite avec ; voir docs/decisions.md. Le nom « suite » porte Raven
+# en interne d'ici là.
 if [ "$INTERNE" = 1 ]; then
-	SITES=("$(fidfh_fqdn suite)|suite raven")
+	SITES=("$(fidfh_fqdn suite)|raven")
 else
-	SITES=("$(fidfh_fqdn formations)|payments lms" "$(fidfh_fqdn chat)|raven" "$(fidfh_fqdn visio)|suite")
+	SITES=("$(fidfh_fqdn formations)|payments lms" "$(fidfh_fqdn chat)|raven")
 fi
 for entree in "${SITES[@]}"; do
 	nom=${entree%%|*}
@@ -98,25 +104,10 @@ until docker compose exec -T backend curl -s --fail -H "Host: ${nom%%|*}" http:/
 	sleep 2
 done
 
-# --- Visio : le site Suite relié au serveur SFU -------------------------------
-# Deux clés du site_config.json du site (stacks/frappe/SUITE-MEET.md) : l'origine
-# publique du SFU et le secret qui signe les jetons des participants, généré
-# par la pile sfu et apporté ici par l'hôte.
-if [ "$INTERNE" = 0 ]; then
-	etape "Visio : liaison du site Suite au SFU"
-	if [ -n "${SFU_SECRET:-}" ]; then
-		site_visio=$(fidfh_fqdn visio)
-		sfu_url="https://$(fidfh_fqdn sfu)"
-		docker compose exec -T backend bench --site "$site_visio" execute frappe.installer.update_site_config \
-			--kwargs "{\"key\": \"sfu_server_url\", \"value\": \"$sfu_url\"}" >/dev/null
-		docker compose exec -T backend bench --site "$site_visio" execute frappe.installer.update_site_config \
-			--kwargs "{\"key\": \"sfu_secret\", \"value\": \"$SFU_SECRET\"}" >/dev/null
-		docker compose exec -T backend bench --site "$site_visio" clear-cache >/dev/null
-		ok "site $site_visio relié au SFU $sfu_url"
-	else
-		ko "SFU_SECRET manque : lancer « role.sh sfu $FIDFH_ENV », puis relancer « role.sh frappe $FIDFH_ENV »"
-	fi
-fi
+# La liaison d'un site Suite au serveur SFU (stacks/frappe/SUITE-MEET.md)
+# reviendra avec la visio : deux clés du site_config.json, l'origine publique du
+# SFU et le secret qui signe les jetons des participants (SFU_SECRET, apporté
+# par la pile sfu).
 
 etape "Contrôles"
 for entree in "${SITES[@]}"; do

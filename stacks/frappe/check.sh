@@ -18,9 +18,9 @@ print(",".join(sorted(c.get("Service", "?") for c in d if c.get("State") != "run
 [ -z "$arretes" ] && ok "conteneurs en cours d exécution" || ko "conteneurs arrêtés : $arretes"
 
 if [ "$FIDFH_ROLE" = frappe-int ]; then
-	SITES=("$(fidfh_fqdn suite)|suite")
+	SITES=("$(fidfh_fqdn suite)|raven")
 else
-	SITES=("$(fidfh_fqdn formations)|lms" "$(fidfh_fqdn chat)|raven" "$(fidfh_fqdn visio)|suite")
+	SITES=("$(fidfh_fqdn formations)|lms" "$(fidfh_fqdn chat)|raven")
 fi
 for entree in "${SITES[@]}"; do
 	nom=${entree%%|*}

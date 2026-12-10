@@ -61,6 +61,20 @@ regler() {
 		die "drush config:set $1 $2 a échoué"
 }
 
+# regler_liste OBJET CLEF [ÉLÉMENT…] : écrit une liste, vide ou non. drush 13
+# ne prend pas une liste vide par config:set (« TypeError … Parser::parse():
+# Argument #1 must be of type string, array given ») — vu au rodage. Les
+# éléments sont des mots fixes, écrits ici sans secret.
+regler_liste() {
+	local objet=$1 clef=$2
+	shift 2
+	local -a elements=()
+	local e
+	for e in "$@"; do elements+=("'${e//\'/''}'"); done
+	drupal_drush php:eval "\Drupal::configFactory()->getEditable('$objet')->set('$clef', [$(IFS=, ; echo "${elements[*]}")])->save();" >/dev/null ||
+		die "écriture de la liste $objet $clef refusée par drush"
+}
+
 # attendre_site DÉLAI : attend que le conteneur « drupal » soit sain. Rend faux
 # dès que son point d'entrée renonce (arrêts ou redémarrages en boucle), ou qu'il
 # est déclaré malsain : inutile d'attendre la fin du délai pour lire son erreur.
@@ -210,11 +224,11 @@ regler "$CLIENT_OIDC" settings.end_session_endpoint "$EMETTEUR/protocol/openid-c
 regler "$CLIENT_OIDC" settings.issuer "$EMETTEUR" string
 regler "$CLIENT_OIDC" settings.jwks_uri "$EMETTEUR/protocol/openid-connect/certs" string
 regler "$CLIENT_OIDC" settings.verify_id_token strict yaml
-regler "$CLIENT_OIDC" settings.id_token_signing_algorithms '[RS256]' yaml
+regler_liste "$CLIENT_OIDC" settings.id_token_signing_algorithms RS256
 # Pas de « prompt=login » (réglage par défaut du module) : Keycloak réutilise
 # sa session SSO quand elle existe.
-regler "$CLIENT_OIDC" settings.prompt '[]' yaml
-regler "$CLIENT_OIDC" settings.scopes '[openid, email, profile]' yaml
+regler_liste "$CLIENT_OIDC" settings.prompt
+regler_liste "$CLIENT_OIDC" settings.scopes openid email profile
 regler "$CLIENT_OIDC" status true yaml
 
 # Le secret par l'entrée standard (« - ») : ni dans la ligne de commande, ni
