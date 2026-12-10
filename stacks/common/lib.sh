@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # stacks/common/lib.sh — bibliothèque commune des rôles FIDFH.
 #
 # Sourcée des deux côtés :
