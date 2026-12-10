@@ -94,21 +94,23 @@ done
 # --- 3. Règles d'alerte -----------------------------------------------------------
 etape "monitoring — règles d'alerte"
 # Une règle mal écrite ne met pas Prometheus en panne : il continue sans elle.
-# L'API dit ce qui est réellement chargé : « nombre de règles, nombre de groupes en erreur ».
-# Après un démarrage, un groupe n'est évalué qu'à la première échéance (30 s) :
+# L'API dit ce qui est réellement chargé : « nombre de groupes, nombre de règles,
+# nombre en erreur » (la santé est celle de chaque règle ; le groupe n'en a pas).
+# Après un démarrage, une règle n'est évaluée qu'à la première échéance (30 s) :
 # sa santé vaut alors « unknown », qui n'est pas une erreur (vu au rodage).
 regles_prometheus() {
 	curl -s -m 15 "http://$IP:9090/api/v1/rules" | python3 -c '
 import json, sys
 try:
 	groupes = json.load(sys.stdin)["data"]["groups"]
+	regles = [r for g in groupes for r in g["rules"]]
 except (ValueError, KeyError, TypeError):
 	print("illisible")
 	sys.exit()
-if any(g.get("health") == "unknown" for g in groupes):
+if any(r.get("health") == "unknown" for r in regles):
 	print("inconnu")
 	sys.exit()
-print(len(groupes), sum(len(g["rules"]) for g in groupes), sum(g.get("health") != "ok" for g in groupes))
+print(len(groupes), len(regles), sum(r.get("health") != "ok" for r in regles))
 ' 2>/dev/null
 }
 n=0
