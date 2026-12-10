@@ -9,6 +9,7 @@
 # Contrôles :
 #   1. les trois conteneurs sont en marche et « healthy » ;
 #   2. Prometheus, Alertmanager et Grafana répondent, sur l'adresse publiée de la VM ;
+#      la configuration d'Alertmanager est valide, ses deux secrets sont en place ;
 #   3. les 6 règles d'alerte sont chargées, aucune en erreur ;
 #   4. les VM sont des cibles « up » de Prometheus. Au premier passage seules
 #      existent celles déjà installées : une VM absente ou éteinte est signalée
@@ -71,6 +72,20 @@ etape "monitoring — services (adresse publiée de la VM)"
 controle_code 200 "Prometheus est prêt" "http://$IP:9090/-/ready"
 controle_code 200 "Alertmanager est prêt" "http://$IP:9093/-/ready"
 controle_code 200 "Grafana répond" "http://$IP:3000/api/health"
+
+# La configuration rendue d'Alertmanager, par l'outil de son image ; et ses
+# deux secrets, que rien ne lit avant l'envoi d'une alerte : absents ou
+# illisibles par « nobody » (uid 65534), ils ne se verraient qu'à la première.
+verdict=$(docker compose exec -T alertmanager amtool check-config /etc/alertmanager/alertmanager.yml </dev/null 2>&1 || true)
+if /usr/bin/grep -qi 'success' <<< "$verdict" && ! /usr/bin/grep -qiE 'error|fail' <<< "$verdict"; then
+	ok "configuration d'Alertmanager valide (amtool check-config)"
+else
+	ko "configuration d'Alertmanager refusée : $(tr '\n' ' ' <<< "$verdict" | cut -c1-200)"
+fi
+for secret in smtp_password discord_webhook; do
+	controle "secret Alertmanager ${secret} (droits, propriétaire : nobody)" "400 65534" \
+		"$(stat -c '%a %u' "secrets/alertmanager/$secret" 2>/dev/null || echo absent)"
+done
 
 # --- 3. Règles d'alerte -----------------------------------------------------------
 etape "monitoring — règles d'alerte"

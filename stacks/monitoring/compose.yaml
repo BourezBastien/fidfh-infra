@@ -15,7 +15,8 @@
 #   alertmanager/alertmanager.yml     rendu par install.sh depuis
 #                                     alertmanager.yml.modele : aucun secret dedans
 #   secrets/alertmanager/             mot de passe SMTP et webhook Discord,
-#                                     écrits par install.sh, lus par Alertmanager seul
+#                                     écrits par install.sh, montés dans le
+#                                     conteneur sous /run/secrets/alertmanager
 #   grafana/grafana.env               les deux secrets de Grafana, rendu par
 #                                     install.sh (0600, lu par Compose sur l'hôte)
 #   grafana/provisioning/             source de données et fournisseur de tableaux de bord
@@ -73,9 +74,11 @@ services:
       - --storage.path=/alertmanager
     volumes:
       # Dossier, pour la même raison que Prometheus : le rendu remplace le
-      # fichier. Les deux secrets sont des fichiers à part, montés dessous.
+      # fichier. Les deux secrets sont montés à part, sous /run/secrets : un
+      # montage imbriqué sous celui-ci devrait y créer son point d'ancrage, dans
+      # un dossier en lecture seule (« read-only file system », vu au rodage).
       - ./alertmanager:/etc/alertmanager:ro
-      - ./secrets/alertmanager:/etc/alertmanager/secrets:ro
+      - ./secrets/alertmanager:/run/secrets/alertmanager:ro
       - alertmanager-data:/alertmanager
     ports:
       - "${FIDFH_IP:?FIDFH_IP_manquant_dans_.env}:9093:9093"

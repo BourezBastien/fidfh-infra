@@ -13,8 +13,11 @@
 # rien (install.sh le signale).
 #
 # Les deux secrets (mot de passe SMTP, adresse du webhook) sont des fichiers à
-# part dans secrets/alertmanager/, que ce fichier désigne par *_file : ils
-# n'apparaissent ni ici, ni dans le rendu.
+# part dans secrets/alertmanager/, montés dans le conteneur sous
+# /run/secrets/alertmanager et que ce fichier désigne par *_file : ils
+# n'apparaissent ni ici, ni dans le rendu. Alertmanager les lit à l'envoi, non
+# au chargement : absent ou illisible, le défaut ne se voit qu'à la première
+# alerte (check.sh contrôle donc leur présence et leurs droits).
 
 route:
   receiver: supervision
@@ -42,7 +45,7 @@ receivers:
         from: @@SMTP_FROM@@
         smarthost: @@SMTP_SMARTHOST@@
         auth_username: @@SMTP_USERNAME@@
-        auth_password_file: /etc/alertmanager/secrets/smtp_password
+        auth_password_file: /run/secrets/alertmanager/smtp_password
         # Chiffrement obligatoire : TLS implicite sur le port 465 (réglage
         # o2switch), STARTTLS ailleurs — détection d'après le port.
         require_tls: true
@@ -50,6 +53,6 @@ receivers:
 @@FIN@@
 @@SI DISCORD@@
     discord_configs:
-      - webhook_url_file: /etc/alertmanager/secrets/discord_webhook
+      - webhook_url_file: /run/secrets/alertmanager/discord_webhook
         send_resolved: true
 @@FIN@@
