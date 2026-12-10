@@ -22,3 +22,26 @@ Source : requêtes Context7 sur la documentation officielle de chaque outil.
 | Alertmanager / Grafana / Prometheus | `discord_configs` natif (webhook_url), `email_configs` avec `auth_password_file` ; provisioning Grafana par fichiers (datasources, dashboards, contact points avec interpolation `$VAR`) ; Prometheus `file_sd_configs`, blackbox `http_2xx` | Pile monitoring provisionnée 100 % par fichiers ; secrets par fichiers montés, jamais dans Git |
 | docker/build-push-action | `permissions packages: write`, `login-action` GITHUB_TOKEN, `build-contexts` pour les contexts nommés (git URLs acceptées par buildx), cache `type=gha` | Images GHCR publiques construites en CI, contexts `frappe_docker` (SHA épinglé) et `fidfh_sso` depuis GitHub |
 | Proxmox TFA | TOTP configurable par l'utilisateur via bouton TFA de l'UI ; `oathkeygen` génère la clé base32 ; verrouillage après 8 échecs, clés de récupération | TOTP ajouté par Bastien dans l'UI après le premier login (mot de passe dans /root/fidfh/) |
+
+## 2026-12-10 — Rodage réel : ce que les machines de test ont montré
+
+Sources : la documentation officielle (Admin CLI Keycloak), les registres
+(releases de google/cadvisor, manifestes de ghcr.io et de gcr.io), et le
+comportement observé sur les neuf machines de test. Chaque défaut ci-dessous
+est apparu pendant un déploiement réel, jamais à la lecture.
+
+| Sujet | Constat | Décision |
+|---|---|---|
+| Processeur des VM | Sans `--cpu`, une VM créée par `qm create` a « kvm64 » : ni AES-NI, ni x86-64-v2. L'image Keycloak 26.8.2 s'arrête : « Fatal glibc error: CPU does not support x86-64-v2 ». | `--cpu host` à la création (vm-create.sh) ; role.sh le remet aux VM qui en étaient dépourvues (pris au démarrage suivant). |
+| Réseau du système installé | La première carte est configurée dans l'initramfs (`ip=`, pour Tang), puis ifupdown refuse de poser l'adresse : « Address already assigned », unité `ifup@ens18` en échec. cloud-init écrivait une seconde définition de la même carte. | ifupdown seul : `pre-up ip -4 addr flush dev $IFACE` avant la pose ; réseau de cloud-init coupé (`network: {config: disabled}`) ; seconde carte écrite au préseed. Prouvé par redémarrage de deux VM. |
+| `sudo` et la ligne de commande | `sudo -n env … cmd && cmd2` : `cmd2`, les redirections et `;` sont lus par le shell de l'utilisateur, hors root ; `cd` n'est pas une commande que sudo peut lancer. | Dans role.sh, toute commande multiple passe par `sh -c '…'`. |
+| bash : `pipefail` | `cmd \| grep -q` : grep sort dès qu'il a trouvé, le tube se ferme, `cmd` meurt en SIGPIPE (141) et le pipeline échoue. | Les contrôleurs lisent une sortie capturée (`var=$(cmd)`, `<<< "$var"`). |
+| Keycloak Admin CLI | `kcadm.sh set-password` prend `--new-password` ; avec `--password`, il réclame le mot de passe à la console et s'arrête (« Console is not active, but password is required »). | `--new-password`, dans les deux piles (keycloak, vpn). |
+| Keycloak sous un chemin | Avec `KC_HTTP_RELATIVE_PATH=/auth`, le point de contrôle du port 9000 est servi à `/auth/health/ready` ; `/health/ready` répond 404. | Chemin écrit en toutes lettres dans le point de contrôle. |
+| Compose : interpolation | Compose remplace `${…}` lui-même : `${KC_HTTP_RELATIVE_PATH}` écrit dans un point de contrôle est vidé avant d'atteindre le conteneur. | Aucune variable de conteneur dans un fichier Compose sans `$$` ; contrôle du rendu dans la CI (`tests/compose-yaml/rendu.py`). |
+| Compose : YAML | Dans une liste `CMD-SHELL`, un élément contenant `Host: nom` sans guillemets YAML est lu comme un tableau (clef « Host ») : « healthcheck.test.1 must be a string ». Une clé répétée sous un service arrête la pile à son lancement. | Points de contrôle en liste `CMD` ; clés en double refusées par `tests/compose-yaml/controle.py`, dans la CI. |
+| Image officielle Caddy | Son point de contrôle appelle `localhost:2019` ; dans l'image, wget essaye `::1` d'abord, où l'API d'administration n'écoute pas. | `127.0.0.1:2019`. |
+| cadvisor | `gcr.io/cadvisor/cadvisor` ne porte plus que `latest` ; la version 0.61.1 (18 novembre 2026) est publiée sur `ghcr.io/google/cadvisor`. | Image `ghcr.io/google/cadvisor:v0.61.1`. |
+| node_exporter | Ses collecteurs recommandent `ipmitool`, qui recommande `openipmi` : sans matériel IPMI, le service échoue au démarrage et le système est « degraded ». | Service `openipmi` masqué par le durcissement. |
+| Drupal : espaces de noms | Le paquet `drupal/openid_connect` ne déclare pas d'autoload à Composer : Drupal enregistre les espaces de noms des modules à l'exécution (`DrupalKernel`). | Le contrôle de construction de l'image les enregistre comme Drupal. |
+| Drupal : distribution | Open Intranet active `anonymous_redirect`, qui renvoie tout anonyme vers `/user/login` — le rappel de Keycloak compris (boucle de connexion). | Cette redirection est coupée par install.sh ; `fidfh_sso_drupal` est seul à décider, avec ses dispenses. |
