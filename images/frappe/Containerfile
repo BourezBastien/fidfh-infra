@@ -241,10 +241,22 @@ COPY --from=fidfh_sso --chown=frappe:0 pyproject.toml README.md /home/frappe/fra
 # casser une autre : openai-agents (raven) fait passer openai en 3.x, que
 # litellm (frappe) refuse. Une passe unique sur toutes les apps impose un
 # ensemble cohérent ; pip échoue ici s'il n'en existe pas.
+# Chaque application porte son « -e » : « -e apps/*/ » n'en rend éditable que
+# la première (l'option ne lit qu'un seul chemin), les autres devenaient des
+# copies dans site-packages. Or le chemin source d'une application est celui
+# de son module : copiée, bench build partait de site-packages, sans
+# package.json (vu à la construction, pour Suite), et les ressources se
+# liaient à la copie au lieu des sources.
 # Les .pyc d'un poste de développement peuvent suivre le paquet : Python les
 # emploierait tels quels dans l'image.
-RUN cd /home/frappe/frappe-bench && find apps/fidfh_sso -name __pycache__ -prune -exec rm -rf {} + \
-  && /home/frappe/frappe-bench/env/bin/pip install -q -e apps/*/
+# La dernière commande arrête la construction si le chemin source d'une
+# application n'est pas celui de ses sources.
+RUN cd /home/frappe/frappe-bench && find apps -name __pycache__ -prune -exec rm -rf {} + \
+  && /home/frappe/frappe-bench/env/bin/pip install -q $(for app in apps/*/; do printf -- '-e %s ' "$app"; done) \
+  && /home/frappe/frappe-bench/env/bin/python -c 'import frappe, lms, raven, os
+for m in (frappe, lms, raven):
+    attendu = os.path.join("/home/frappe/frappe-bench/apps", m.__name__, m.__name__)
+    assert os.path.realpath(os.path.dirname(m.__file__)) == os.path.realpath(attendu), m.__file__'
 
 # DMZ: ressources de Suite (huit constructions vite : interface, Writer,
 # Sheets, Slides, Meet), puis retrait de son historique Git comme pour les
