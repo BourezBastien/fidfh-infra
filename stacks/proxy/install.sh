@@ -105,6 +105,40 @@ else
 	echo "  certificat joker émis par l'autorité locale ; racine exportée (/opt/fidfh/common/ca-root.crt)"
 fi
 
+# --- Journal d'accès lu par CrowdSec -------------------------------------------
+etape "CrowdSec : lecture du journal d'accès de Caddy"
+# Caddy journalise chaque requête sur sa sortie standard (Caddyfile : « log »,
+# JSON) ; Docker la garde ; l'agent CrowdSec de la VM la lit par le démon Docker
+# (documentation CrowdSec, « Docker » : source de données) et y applique les
+# scénarios HTTP du hub — fichiers sensibles, échecs de connexion,
+# vulnérabilités connues (collection crowdsecurity/http-cve). L'adresse lue est
+# celle du visiteur (request.client_ip : celle que Cloudflare annonce quand il
+# est passé par lui) : c'est elle qu'une décision bloque.
+cat > /etc/crowdsec/acquis.d/caddy.yaml <<'CONF'
+# Journal d'accès du Caddy de la pile proxy (stacks/proxy/install.sh).
+source: docker
+container_name_regexp:
+  - ^fidfh-proxy-caddy-[0-9]+$
+labels:
+  type: Caddy
+CONF
+cscli hub update >/dev/null 2>&1 || true
+cscli collections install crowdsecurity/http-cve >/dev/null 2>&1 ||
+	die "installation des scénarios HTTP de CrowdSec refusée (hub injoignable ?)"
+systemctl restart crowdsec
+n=0
+until systemctl is-active crowdsec >/dev/null 2>&1 && cscli lapi status >/dev/null 2>&1; do
+	n=$((n + 1))
+	if [ "$n" -ge 30 ]; then
+		journalctl -u crowdsec --no-pager --lines 20 >&2
+		die "l'agent CrowdSec ne redémarre pas avec la lecture du journal de Caddy"
+	fi
+	sleep 2
+done
+cscli collections list -o raw 2>/dev/null | /usr/bin/grep -q 'crowdsecurity/http-cve' ||
+	die "scénarios HTTP de CrowdSec absents"
+echo "  l'agent lit le journal d'accès de Caddy ; scénarios HTTP du hub installés"
+
 etape "Contrôles"
 code=$(requete "http://127.0.0.1/" -o /dev/null -w '%{http_code}')
 case "$code" in

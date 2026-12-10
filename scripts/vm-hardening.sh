@@ -290,6 +290,26 @@ if ! [[ ${BOUNCER_KEY:-} =~ ^[A-Za-z0-9+/=_-]{20,}$ ]]; then
 fi
 [[ $BOUNCER_KEY =~ ^[A-Za-z0-9+/=_-]{20,}$ ]] || die "cscli n'a pas rendu de clé de bouncer"
 sed -i "s#^api_key:.*#api_key: $BOUNCER_KEY#" "$BOUNCER_CONFIG"
+# Jamais soupçonnés : l'hôte (ses deux adresses de passerelle), la supervision
+# (ses sondes), la VM du VPN (ses deux adresses : NetBird et les noms internes
+# y font passer tous leurs utilisateurs) et les pairs du VPN. Un faux positif à
+# leur égard couperait l'infrastructure d'elle-même. Les adresses viennent de
+# role.sh (FIDFH_CROWDSEC_BLANCS), elles-mêmes de stacks/common/lib.sh.
+blancs=(10.10.0.1 10.30.0.1)
+for ip in ${FIDFH_CROWDSEC_BLANCS:-}; do
+	[[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "FIDFH_CROWDSEC_BLANCS : adresse IPv4 attendue (lu : $ip)"
+	blancs+=("$ip")
+done
+{
+	echo "name: fidfh/reseaux"
+	echo "description: \"Réseaux de l infrastructure et pairs du VPN : jamais soupçonnés\""
+	echo "whitelist:"
+	echo "  reasoning: \"Reseau de l infrastructure ou pair du VPN\""
+	echo "  ips:"
+	for ip in "${blancs[@]}" 100.64.0.0/10; do
+		echo "    - $ip"
+	done
+} > /etc/crowdsec/parsers/s02-enrich/fidfh-reseaux.yaml
 systemctl enable crowdsec >/dev/null 2>&1 || true
 systemctl restart crowdsec
 systemctl enable crowdsec-firewall-bouncer >/dev/null 2>&1 || true

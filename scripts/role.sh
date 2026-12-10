@@ -151,7 +151,8 @@ if [ "$DOCKER_SOURCES" != "*" ]; then
 	DOCKER_SOURCES="${DOCKER_SOURCES:+$DOCKER_SOURCES }8081@$(fidfh_ip monitoring)/32"
 fi
 vm_ssh "env FIDFH_SSH_FROM='$(fidfh_ssh_from "$ROLE")' FIDFH_INPUT_TCP='$(fidfh_input_tcp "$ROLE")' \
-	FIDFH_INPUT_UDP='$(fidfh_input_udp "$ROLE")' FIDFH_DOCKER_SOURCES='$DOCKER_SOURCES' bash -s" \
+	FIDFH_INPUT_UDP='$(fidfh_input_udp "$ROLE")' FIDFH_DOCKER_SOURCES='$DOCKER_SOURCES' \
+	FIDFH_CROWDSEC_BLANCS='$(fidfh_ip vpn) $(fidfh_ip vpn-dmz) $(fidfh_ip monitoring)' bash -s" \
 	<"$REPO_DIR/scripts/vm-hardening.sh"
 echo "  pare-feu, sshd par clé, fail2ban, CrowdSec, node_exporter : appliqués"
 

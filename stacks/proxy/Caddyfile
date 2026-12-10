@@ -23,10 +23,21 @@
 		trusted_proxies static {$CLOUDFLARE_RANGES}
 		client_ip_headers CF-Connecting-IP X-Forwarded-For
 	}
+	# Journal d'accès : une ligne JSON par requête sur la sortie standard, que
+	# Docker garde et que l'agent CrowdSec de la VM lit (stacks/proxy/install.sh).
+	# Chaque ligne porte l'adresse du visiteur (request.client_ip), la requête
+	# et le statut de la réponse.
+	log default {
+		output stdout
+		format json
+	}
 }
 
 *.fidfh.org {
 	import /etc/caddy/conf/tls.caddy
+
+	# Journalise les requêtes de ce site vers le journal par défaut (ci-dessus).
+	log
 
 	# Hors Cloudflare et hors réseaux internes : refusé. Les piles rappellent
 	# leur émetteur SSO par son nom public (depuis la DMZ), d'où les réseaux
