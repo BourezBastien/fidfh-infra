@@ -226,6 +226,13 @@ if ! printf '%s' "$secret_client" |
 fi
 unset secret_client
 
+# La distribution active aussi « anonymous_redirect », qui renonce à la page
+# demandée pour renvoyer tout visiteur anonyme vers /user/login — le rappel de
+# Keycloak (/openid-connect/…) compris, d'où une boucle de connexion, et la page
+# de santé. fidfh_sso_drupal assure déjà cette redirection, avec ses dispenses :
+# celle de la distribution est coupée, pour qu'une seule décide.
+regler anonymous_redirect.settings enable_redirect false yaml
+
 # --- 5. Caches ------------------------------------------------------------------
 drupal_drush cache:rebuild >/dev/null || die "drush cache:rebuild a échoué"
 ok "réglages SSO écrits : $EMETTEUR, client $CLIENT, id_token vérifié strictement"

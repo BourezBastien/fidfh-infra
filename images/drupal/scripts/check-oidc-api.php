@@ -10,6 +10,10 @@
  * route déplacé : la construction s'arrête ici. Sans cela, l'échec ne
  * paraîtrait qu'à la première requête d'un visiteur.
  *
+ * Ici, pas de noyau Drupal : les classes viennent de l'autoloadeur de Composer
+ * et, pour les deux modules, de l'espace de noms ajouté à la main au chargeur
+ * (voir plus bas).
+ *
  *   php /usr/local/lib/fidfh/check-oidc-api.php
  */
 
@@ -27,11 +31,24 @@ use Symfony\Component\Yaml\Yaml;
 
 const RACINE = '/opt/drupal';
 const MODULE = RACINE . '/web/modules/custom/fidfh_sso_drupal';
+const OPENID_CONNECT = RACINE . '/web/modules/contrib/openid_connect';
 
 $chargeur = require RACINE . '/vendor/autoload.php';
-// Le module est hors Composer (web/modules/custom) : comme Drupal le fait à
-// l'exécution, son espace de noms est ajouté à la main au chargeur.
-$chargeur->addPsr4('Drupal\\fidfh_sso_drupal\\', MODULE . '/src');
+// L'autoloadeur de Composer ne connaît ni fidfh_sso_drupal ni openid_connect :
+// openid_connect ne déclare aucun espace de noms à Composer (sa section
+// « autoload » est absente de son composer.json), et le module FIDFH est hors
+// Composer (web/modules/custom). C'est Drupal qui ajoute à l'exécution celui de
+// chaque module installé, sur son dossier « src » (cœur :
+// DrupalKernel::classLoaderAddMultiplePsr4()). Sans noyau, même ajout ici.
+// Avant toute recherche : PHP retient, pour tout le processus, l'échec de
+// chargement d'une classe ; cherchée avant cette ligne, elle resterait
+// introuvable même une fois son espace de noms enregistré.
+foreach ([
+	'fidfh_sso_drupal' => MODULE,
+	'openid_connect' => OPENID_CONNECT,
+] as $module => $dossier) {
+	$chargeur->addPsr4('Drupal\\' . $module . '\\', "$dossier/src");
+}
 
 $erreurs = [];
 

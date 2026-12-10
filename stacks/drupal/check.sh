@@ -127,6 +127,20 @@ else
 	ko "/fidfh-sante : code $code_recu, en-têtes « $(tr '\n' ';' <<<"$entetes_recus" | cut -c1-200) »"
 fi
 
+# --- Rappel de Keycloak -----------------------------------------------------------
+# Appelé sans les paramètres d'un retour d'authentification, il ne doit jamais
+# repartir vers Keycloak (ce serait une boucle de connexion) ni vers /user/login
+# (que fidfh_sso_drupal renvoie vers Keycloak). Une telle boucle vient d'un
+# second module de redirection, celui que la distribution active.
+chemin=/openid-connect/keycloak
+code_recu=$(code "$chemin")
+lieu_recu=$(lieu "$chemin")
+if [[ "$lieu_recu" != "$AUTHORISATION"* ]] && [[ "$lieu_recu" != */user/login* ]]; then
+	ok "$chemin sans code : code $code_recu, sans renvoi vers Keycloak ni /user/login"
+else
+	ko "$chemin : renvoi « $lieu_recu » (boucle de connexion : un second module de redirection est actif)"
+fi
+
 # --- Émetteur joint depuis le conteneur ------------------------------------------
 # C'est depuis le conteneur, par PHP, que l'échange du code d'autorisation et la
 # vérification des jetons se font. Son nom public doit y être résolu

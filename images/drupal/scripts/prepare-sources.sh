@@ -28,11 +28,23 @@ mkdir -p web/themes/custom web/modules/openintranet_custom_modules
 cp -R starter-theme/openintranet_theme web/themes/custom/
 cp -R starter-modules/openintranet_core web/modules/openintranet_custom_modules/
 
-# Aucun chemin de ces deux arbres ne contient d'espace.
-for info in $(find web/modules/openintranet_custom_modules/openintranet_core web/themes/custom/openintranet_theme -name '*.info.yml' -not -path '*/tests/*' -not -path '*/node_modules/*'); do
-	grep -v '^version:' "$info" >"$info.tmp"
-	mv "$info.tmp" "$info"
-	printf "\n# Starter code generated from Open Intranet %s - owned by this site,\n# not updated by Open Intranet releases.\nstarter_source: 'openintranet:%s'\n# Interface translations come from the openintranet project on\n# localize.drupal.org.\ninterface translation project: openintranet\nversion: '%s'\n" "$version" "$version" "$traduction" >>"$info"
-done
+# Texte ajouté à la fin de chaque .info.yml.
+ajout=$(printf "\n# Starter code generated from Open Intranet %s - owned by this site,\n# not updated by Open Intranet releases.\nstarter_source: 'openintranet:%s'\n# Interface translations come from the openintranet project on\n# localize.drupal.org.\ninterface translation project: openintranet\nversion: '%s'\n" "$version" "$version" "$traduction")
+
+# find passe chaque chemin tel quel à un shell unique (find -exec … {} +) : un
+# « for » sur sa sortie découperait les chemins aux espaces. Le texte passe en
+# premier argument, les chemins suivent.
+find web/modules/openintranet_custom_modules/openintranet_core web/themes/custom/openintranet_theme \
+	-name '*.info.yml' -not -path '*/tests/*' -not -path '*/node_modules/*' \
+	-exec sh -c '
+		set -eu
+		texte=$1
+		shift
+		for info do
+			grep -v "^version:" "$info" >"$info.tmp"
+			mv "$info.tmp" "$info"
+			printf "%s\n" "$texte" >>"$info"
+		done
+	' sh "$ajout" {} +
 
 echo "Open Intranet ${version} : thème et module de départ recopiés et estampillés"
