@@ -97,9 +97,22 @@ services:
       # Le point de santé du module fidfh_sso_drupal, avec l'en-tête Host du nom
       # public (Drupal n'accepte que lui). Tant que le site s'installe, nginx
       # n'écoute pas : le contrôle reste en échec sans compter.
+      # Sous forme « CMD » (liste d'arguments, sans shell) : écrit dans une
+      # liste « CMD-SHELL », un « Host: nom » non encadré par des guillemets
+      # YAML faisait de la ligne un tableau (clef « Host »), que Compose refuse.
+      # Le nom vient du .env (Compose le remplace) : sans shell, « $$… » ne
+      # serait pas développé par le conteneur.
       test:
-        - CMD-SHELL
-        - curl -fsS -m 5 -H "Host: $$DRUPAL_SITE_NAME" http://127.0.0.1:8080/fidfh-sante >/dev/null || exit 1
+        [
+          "CMD",
+          "curl",
+          "-fsS",
+          "-m",
+          "5",
+          "-H",
+          "Host: ${DRUPAL_SITE_NAME}",
+          "http://127.0.0.1:8080/fidfh-sante",
+        ]
       start_period: 30m
       interval: 30s
       timeout: 10s

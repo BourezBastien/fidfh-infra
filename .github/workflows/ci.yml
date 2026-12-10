@@ -17,7 +17,10 @@ jobs:
           find scripts stacks images -name '*.sh' -print0 | xargs -0 shellcheck --severity=warning
 
       - name: Fichiers Compose sans clé en double
-        run: python3 tests/compose-yaml/controle.py .
+        run: python3 tests/compose-yaml/controle.py
+
+      - name: Fichiers Compose rendus (variables déclarées, syntaxe)
+        run: python3 tests/compose-yaml/rendu.py
 
       - name: Tests du script DNS (22 contrôles, sans réseau)
         run: python3 -m unittest discover -s dns -p 'test_*.py' -v

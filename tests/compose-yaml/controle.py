@@ -11,10 +11,11 @@ dans la CI.
 Une clé posée explicitement à côté d'une fusion (« << ») n'est pas une
 répétition : c'est la façon prévue par YAML de remplacer une valeur héritée.
 
-    python3 tests/compose-yaml/controle.py            # depuis la racine du dépôt
+    python3 tests/compose-yaml/controle.py            # de n'importe quel dossier
 """
 
 import glob
+import os
 import sys
 
 try:
@@ -63,23 +64,31 @@ def controle(fichier):
     return erreurs
 
 
-def main(racine="."):
-    fichiers = sorted(glob.glob(racine + "/stacks/*/compose*.yaml"))
+# La racine est celle du dépôt, trouvée depuis l'emplacement de ce fichier
+# (tests/compose-yaml) : aucun chemin ne vient de l'extérieur.
+RACINE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+EMPILEMENT = os.path.join(RACINE, "stacks")
+
+
+def main():
+    fichiers = sorted(glob.glob(os.path.join(EMPILEMENT, "*", "compose*.yaml")))
     if not fichiers:
-        print("aucun fichier Compose trouvé sous " + racine + "/stacks", file=sys.stderr)
+        print("aucun fichier Compose trouvé sous " + EMPILEMENT, file=sys.stderr)
         return 2
     echecs = 0
     for fichier in fichiers:
+        if os.path.commonpath([RACINE, os.path.realpath(fichier)]) != RACINE:
+            raise SystemExit("chemin hors du dépôt : " + fichier)
         erreurs = controle(fichier)
         if erreurs:
             echecs += 1
             for erreur in erreurs:
                 print("ECHEC  %s : %s" % (fichier, erreur))
         else:
-            print("ok     %s" % fichier)
+            print("ok     %s" % os.path.relpath(fichier, RACINE))
     print("%d fichier(s), %d en échec" % (len(fichiers), echecs))
     return 1 if echecs else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "."))
+    sys.exit(main())
