@@ -246,7 +246,9 @@ if [ "${FIDFH_ENV:-}" = "test" ]; then
 	fi
 	[ -n "$alice" ] || die "utilisateur alice introuvable après son écriture"
 	# Le mot de passe du .env fait foi : le remettre rend un .env changé effectif.
-	kc set-password -r "$KEYCLOAK_REALM" --username alice --password "$TEST_ALICE_PASSWORD"
+	# L'option de set-password est « --new-password » (Admin CLI) : avec
+	# « --password », kcadm le réclame à la console et s'arrête.
+	kc set-password -r "$KEYCLOAK_REALM" --username alice --new-password "$TEST_ALICE_PASSWORD"
 	echo "  mot de passe : remis à la valeur du .env"
 	for groupe in "$UUID_FORMATIONS" "$UUID_SUPERVISION"; do
 		kc update "users/$alice/groups/$groupe" -r "$KEYCLOAK_REALM" \
