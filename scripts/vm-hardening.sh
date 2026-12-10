@@ -301,15 +301,40 @@ for ip in ${FIDFH_CROWDSEC_BLANCS:-}; do
 	blancs+=("$ip")
 done
 {
+	# Champs d'une liste blanche CrowdSec (documentation officielle, « Whitelist
+	# format ») : « reason », obligatoire, puis « ip » (adresses seules),
+	# « cidr » (plages, obligatoirement « adresse/préfixe ») ou « expression ».
+	# Le passage du 2026-12-11 avait écrit « reasoning » et « ips » : l'agent a
+	# refusé sa configuration et n'a plus démarré ; une adresse seule sous
+	# « cidr » est refusée aussi (« no '/' »).
 	echo "name: fidfh/reseaux"
 	echo "description: \"Réseaux de l infrastructure et pairs du VPN : jamais soupçonnés\""
 	echo "whitelist:"
-	echo "  reasoning: \"Reseau de l infrastructure ou pair du VPN\""
-	echo "  ips:"
-	for ip in "${blancs[@]}" 100.64.0.0/10; do
+	echo "  reason: \"Réseau de l infrastructure ou pair du VPN\""
+	echo "  ip:"
+	for ip in "${blancs[@]}"; do
 		echo "    - $ip"
 	done
+	echo "  cidr:"
+	echo "    - 100.64.0.0/10"
 } > /etc/crowdsec/parsers/s02-enrich/fidfh-reseaux.yaml
+# La configuration est contrôlée avant le redémarrage : un fichier refusé
+# arrête ici, au lieu de laisser l'agent dans une boucle de redémarrage.
+if ! crowdsec -c /etc/crowdsec/config.yaml -t -error >/dev/null 2>/tmp/fidfh-crowdsec-test.txt; then
+	rm -f /etc/crowdsec/parsers/s02-enrich/fidfh-reseaux.yaml
+	die "configuration CrowdSec refusée : $(head -n 3 /tmp/fidfh-crowdsec-test.txt)"
+fi
+rm -f /tmp/fidfh-crowdsec-test.txt
+# L'agent lit le journal des conteneurs par le démon Docker (proxy : journal
+# d'accès de Caddy) : il démarre après lui, sans quoi son premier essai
+# échoue au démarrage de la VM et il ne revient qu'une minute plus tard.
+mkdir -p /etc/systemd/system/crowdsec.service.d
+cat > /etc/systemd/system/crowdsec.service.d/10-docker.conf <<'CONF'
+[Unit]
+Wants=docker.service
+After=docker.service
+CONF
+systemctl daemon-reload
 systemctl enable crowdsec >/dev/null 2>&1 || true
 systemctl restart crowdsec
 systemctl enable crowdsec-firewall-bouncer >/dev/null 2>&1 || true

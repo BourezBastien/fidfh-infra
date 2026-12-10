@@ -60,4 +60,30 @@ if [ "$(env_get TLS_MODE)" = dns-01 ]; then
 	*) ko "$nom par Cloudflare : code $code (attendu : une réponse du service)" ;;
 	esac
 fi
+# --- CrowdSec : le journal d'accès de Caddy est lu -----------------------------
+# Le tableau des compteurs d'acquisition a une ligne par source ; les colonnes
+# 3 et 4 sont les lignes lues et les lignes analysées (« - » : 0).
+compteurs_crowdsec() {
+	cscli metrics show acquisition 2>/dev/null |
+		awk -F'|' '/docker:/ { l += $3; a += $4 } END { print l + 0, a + 0 }'
+}
+systemctl is-active crowdsec >/dev/null 2>&1 && ok "agent CrowdSec actif" || ko "agent CrowdSec inactif"
+[ -f /etc/crowdsec/acquis.d/caddy.yaml ] && ok "lecture du journal de Caddy déclarée" || ko "lecture du journal de Caddy non déclarée"
+cscli collections list -o raw 2>/dev/null | /usr/bin/grep -q 'crowdsecurity/caddy' &&
+	ok "scénarios HTTP du hub installés (crowdsecurity/caddy)" || ko "scénarios HTTP du hub absents"
+# Contrôle réel : une requête de plus doit être lue, puis analysée.
+nom=$(fidfh_fqdn id)
+read -r avant_lus avant_analyses <<<"$(compteurs_crowdsec)"
+requete "https://$nom/fidfh-essai-journal" --resolve "$nom:443:127.0.0.1"
+n=0
+until read -r lus analyses <<<"$(compteurs_crowdsec)" && [ "$lus" -gt "$avant_lus" ] && [ "$analyses" -gt "$avant_analyses" ]; do
+	n=$((n + 1))
+	[ "$n" -lt 8 ] || break
+	sleep 2
+done
+if [ "$n" -lt 8 ]; then
+	ok "requête d'essai lue et analysée par CrowdSec ($lus lue, $analyses analysée)"
+else
+	ko "la requête d'essai n est pas lue ni analysée par CrowdSec (lues : $avant_lus → $lus, analysées : $avant_analyses → $analyses)"
+fi
 fidfh_resume

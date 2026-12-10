@@ -110,21 +110,39 @@ etape "CrowdSec : lecture du journal d'accès de Caddy"
 # Caddy journalise chaque requête sur sa sortie standard (Caddyfile : « log »,
 # JSON) ; Docker la garde ; l'agent CrowdSec de la VM la lit par le démon Docker
 # (documentation CrowdSec, « Docker » : source de données) et y applique les
-# scénarios HTTP du hub — fichiers sensibles, échecs de connexion,
-# vulnérabilités connues (collection crowdsecurity/http-cve). L'adresse lue est
-# celle du visiteur (request.client_ip : celle que Cloudflare annonce quand il
-# est passé par lui) : c'est elle qu'une décision bloque.
+# scénarios HTTP du hub (collection crowdsecurity/caddy : l'analyse du journal
+# de Caddy, les scénarios HTTP courants — fichiers sensibles, sondes, parcours
+# de répertoires… — et les vulnérabilités connues). L'adresse lue est celle du
+# visiteur (request.client_ip : celle que Cloudflare annonce quand il est passé
+# par lui) : c'est elle qu'une décision bloque.
+#
+# Trois particularités, vues au rodage (code de CrowdSec 1.8.3) :
+#   - le nom d'un conteneur porte une barre oblique initiale, que la
+#     comparaison par expression rationnelle ne retire pas : le motif commence
+#     par « ^/? » — sans cela, aucun conteneur n'est lu, sans erreur ;
+#   - l'analyseur de Caddy ne lit que les journaux de type commençant par
+#     « caddy » (minuscules) ;
+#   - l'agent ne lit que les lignes écrites après la découverte du conteneur :
+#     il démarre après Caddy.
 cat > /etc/crowdsec/acquis.d/caddy.yaml <<'CONF'
 # Journal d'accès du Caddy de la pile proxy (stacks/proxy/install.sh).
 source: docker
 container_name_regexp:
-  - ^fidfh-proxy-caddy-[0-9]+$
+  - ^/?fidfh-proxy-caddy-[0-9]+$
 labels:
-  type: Caddy
+  type: caddy
 CONF
 cscli hub update >/dev/null 2>&1 || true
-cscli collections install crowdsecurity/http-cve >/dev/null 2>&1 ||
+cscli collections install crowdsecurity/caddy >/dev/null 2>&1 ||
 	die "installation des scénarios HTTP de CrowdSec refusée (hub injoignable ?)"
+# La configuration est contrôlée avant le redémarrage (le durcissement de la
+# VM fait de même) : un fichier refusé arrête ici.
+if ! crowdsec -c /etc/crowdsec/config.yaml -t -error >/dev/null 2>/tmp/fidfh-crowdsec-test.txt; then
+	t=$(head -n 3 /tmp/fidfh-crowdsec-test.txt)
+	rm -f /tmp/fidfh-crowdsec-test.txt
+	die "configuration CrowdSec refusée : $t"
+fi
+rm -f /tmp/fidfh-crowdsec-test.txt
 systemctl restart crowdsec
 n=0
 until systemctl is-active crowdsec >/dev/null 2>&1 && cscli lapi status >/dev/null 2>&1; do
@@ -135,9 +153,28 @@ until systemctl is-active crowdsec >/dev/null 2>&1 && cscli lapi status >/dev/nu
 	fi
 	sleep 2
 done
-cscli collections list -o raw 2>/dev/null | /usr/bin/grep -q 'crowdsecurity/http-cve' ||
+cscli collections list -o raw 2>/dev/null | /usr/bin/grep -q 'crowdsecurity/caddy' ||
 	die "scénarios HTTP de CrowdSec absents"
-echo "  l'agent lit le journal d'accès de Caddy ; scénarios HTTP du hub installés"
+# Contrôle réel : une requête faite après le démarrage de l'agent doit être lue
+# et analysée. Le tableau des compteurs d'acquisition a une ligne par source ;
+# les colonnes 3 et 4 sont les lignes lues et les lignes analysées (« - » : 0).
+compteurs_crowdsec() {
+	cscli metrics show acquisition 2>/dev/null |
+		awk -F'|' '/docker:/ { l += $3; a += $4 } END { print l + 0, a + 0 }'
+}
+nom=$(fidfh_fqdn id)
+requete "https://$nom/fidfh-essai-journal" -w '%{http_code}' --resolve "$nom:443:127.0.0.1" >/dev/null
+n=0
+until read -r lus analyses <<<"$(compteurs_crowdsec)" && [ "${lus:-0}" -ge 1 ] && [ "${analyses:-0}" -ge 1 ]; do
+	n=$((n + 1))
+	if [ "$n" -ge 12 ]; then
+		compteurs_crowdsec >&2
+		journalctl -u crowdsec --no-pager --lines 10 >&2
+		die "l'agent CrowdSec ne lit pas (ou n'analyse pas) le journal d'accès de Caddy"
+	fi
+	sleep 2
+done
+echo "  l'agent lit le journal d'accès de Caddy (requête d'essai : $lus lue, $analyses analysée) ; scénarios HTTP du hub installés"
 
 etape "Contrôles"
 code=$(requete "http://127.0.0.1/" -o /dev/null -w '%{http_code}')
