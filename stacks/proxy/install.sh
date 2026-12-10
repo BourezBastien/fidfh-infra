@@ -34,6 +34,7 @@ mkdir -p conf
 if [ -n "${CF_API_TOKEN:-}" ]; then
 	env_set CF_API_TOKEN "$CF_API_TOKEN"
 	env_set TLS_MODE dns-01
+	env_set ACCES_DIRECT_CIDRS ""
 	{
 		echo "# Certificat joker *.fidfh.org, demande DNS-01 auprès de Cloudflare."
 		echo "tls {"
@@ -42,14 +43,22 @@ if [ -n "${CF_API_TOKEN:-}" ]; then
 	} > conf/tls.caddy
 	echo "  certificat : DNS-01 Cloudflare (reconnu de tous)"
 else
+	# Sans jeton Cloudflare : autorité locale de Caddy, et rien n'arrive par
+	# Cloudflare. En production, ce n'est pas une matière à servir : le jeton est
+	# requis. En test seulement, les noms proxifiés sont alors joignables en
+	# direct (le refus hors Cloudflare ferait un service injoignable).
+	[ "$FIDFH_ENV" = test ] ||
+		die "le jeton Cloudflare manque : requis en production (certificat reconnu, noms servis par Cloudflare)"
 	env_set CF_API_TOKEN ""
 	env_set TLS_MODE interne
+	env_set ACCES_DIRECT_CIDRS "0.0.0.0/0 ::/0"
 	{
 		echo "# Sans jeton Cloudflare : autorité locale de Caddy. Ses certificats ne"
 		echo "# sont reconnus que des clients qui ont sa racine (ca-root.crt)."
 		echo "tls internal"
 	} > conf/tls.caddy
 	echo "  certificat : autorité locale (jeton Cloudflare absent)"
+	echo "  environnement de test sans Cloudflare : accès direct ouvert aux noms proxifiés (ACCES_DIRECT_CIDRS)"
 fi
 unset CF_API_TOKEN
 chmod 600 .env

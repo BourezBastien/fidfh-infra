@@ -26,12 +26,18 @@ docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile >/dev/
 	ok "Caddyfile valide" || ko "Caddyfile refusé"
 ss -ltn | /usr/bin/grep -q ':443 ' && ok "écoute 443" || ko "rien n écoute sur 443"
 ss -ltn | /usr/bin/grep -q ':80 ' && ok "écoute 80" || ko "rien n écoute sur 80"
+# Sans jeton Cloudflare, l'environnement de test sert les noms proxifiés en
+# direct (ACCES_DIRECT_CIDRS) : le refus n'y est pas attendu.
+acces_direct=$(env_get ACCES_DIRECT_CIDRS)
 for paire in "id:keycloak" "extranet:drupal" "formations:frappe" "chat:frappe" "visio:frappe" "vpn:vpn"; do
 	nom=$(fidfh_fqdn "${paire%%:*}")
 	code=$(requete "https://$nom/" -o /dev/null -w '%{http_code}' --resolve "$nom:443:127.0.0.1")
-	case "$code" in
-	000) ko "$nom : pas de réponse TLS" ;;
-	*) ok "$nom : TLS servi (code $code sans Cloudflare : refus attendu pour un nom proxifié)" ;;
-	esac
+	if [ "$code" = 000 ]; then
+		ko "$nom : pas de réponse TLS"
+	elif [ -n "$acces_direct" ] && [ "$code" = 403 ]; then
+		ko "$nom : refusé (403) alors que l'accès direct est ouvert ($acces_direct)"
+	else
+		ok "$nom : TLS servi (code $code$( [ -n "$acces_direct" ] || printf ' sans Cloudflare : refus attendu pour un nom proxifié'))"
+	fi
 done
 fidfh_resume
