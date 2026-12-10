@@ -104,9 +104,12 @@ $lire_source = static function (string $chemin): string {
 	return is_string($contenu) ? $contenu : '';
 };
 $autorisation = $lire_source(OPENID_CONNECT . '/src/OpenIDConnect.php');
+// Motifs entre simples guillemets : dans une chaîne PHP à doubles guillemets,
+// « \$ » rend un dollar sans sa barre oblique inverse — une ancre de fin, dans
+// le motif, qui ne trouve rien (vu à la première construction).
 foreach ([
-	"le contexte porte « userinfo »" => "/'userinfo'\s*=>\s*\$userinfo/",
-	"FAUX, rendu par un module, refuse la connexion" => "/in_array\(FALSE,\s*\$results,\s*TRUE\)/",
+	"le contexte porte « userinfo »" => '/\x27userinfo\x27\s*=>\s*\$userinfo/',
+	"FAUX, rendu par un module, refuse la connexion" => '/in_array\(FALSE,\s*\$results,\s*TRUE\)/',
 ] as $attente => $motif) {
 	if (preg_match($motif, $autorisation) !== 1) {
 		$erreurs[] = "OpenIDConnect.php : $attente (fidfh_sso_drupal.module le suppose)";
