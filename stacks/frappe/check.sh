@@ -27,8 +27,11 @@ for entree in "${SITES[@]}"; do
 	app=${entree#*|}
 	docker compose exec -T backend test -d "sites/$nom" &&
 		ok "$nom : site présent" || { ko "$nom : site absent"; continue; }
+	# Le document « Installed Application » porte le titre de l'application
+	# (« LMS », « Raven ») ; son nom technique est dans « app_name ». Un résultat
+	# faux ne s'imprime pas (bench execute) : seule une valeur non vide compte.
 	installe=$(docker compose exec -T backend bench --site "$nom" execute frappe.db.exists \
-		--kwargs "{\"dt\": \"Installed Application\", \"dn\": \"$app\"}" 2>/dev/null | tail -n 1 | tr -d '[:space:]')
+		--kwargs "{\"dt\": \"Installed Application\", \"dn\": {\"app_name\": \"$app\"}}" 2>/dev/null | tail -n 1 | tr -d '[:space:]')
 	[ -n "$installe" ] && ok "$nom : application $app installée" || ko "$nom : application $app absente"
 	reponse=$(curl -s -o /dev/null -m 30 -D - -H "Host: $nom" -H "X-Forwarded-Proto: https" "http://$FIDFH_IP:8080/")
 	code=$(head -n 1 <<< "$reponse" | tr -d '\r' | awk '{print $2}')

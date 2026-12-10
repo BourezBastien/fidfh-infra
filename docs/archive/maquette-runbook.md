@@ -1,5 +1,12 @@
 # Maquette « Zone DMZ » — Frappe v16 + payments + lms + raven
 
+> **Archive (2026-12-10).** Ce guide décrit la maquette locale d'avant la
+> reprise à zéro : ses dossiers (`stacks/caddy/`, le Keycloak de test, les
+> scripts `create-client-site.sh` et `init-env.sh`) et ses tests n'existent
+> plus. Il est gardé pour son histoire : construction de l'image Frappe,
+> écart avec l'amont, problèmes rencontrés. Pour déployer, lire `README.md` à
+> la racine ; pour le pourquoi d'un réglage, `docs/decisions.md`.
+
 Pile locale pour Kiri (WSL 2, contexte Docker `kiri`) : un bench Frappe v16 en
 image immuable, MariaDB, deux Redis, Traefik. Un site Frappe par entreprise
 cliente, connexion par Keycloak (OpenID Connect).

@@ -58,8 +58,8 @@ if [ -z "${NETBIRD_PAT:-}" ]; then
 fi
 [ -n "$NETBIRD_PAT" ] || die "jeton absent : le créer dans le tableau de bord (Settings → Personal access tokens)"
 
-# api MÉTHODE CHEMIN [CORPS] : appelle l'API de gestion avec le jeton. Le corps
-# de la réponse est rendu, son code HTTP dans API_CODE. Le jeton passe à curl
+# api MÉTHODE CHEMIN [CORPS] : appelle l'API de gestion avec le jeton. Rend sur
+# sa sortie le code HTTP puis le corps, chacun en ligne. Le jeton passe à curl
 # par un fichier, pas en argument de commande : il n'apparaît pas dans « ps ».
 api() {
 	local methode=$1 chemin=$2 corps=${3:-} reponse
@@ -70,12 +70,22 @@ api() {
 	reponse=$(curl "${options[@]}" \
 		--header @<(printf 'Authorization: Token %s\n' "$NETBIRD_PAT") \
 		"${API}${chemin}" || true)
-	API_CODE=${reponse##*$'\n'}
-	printf '%s' "${reponse%$'\n'*}"
+	printf '%s\n%s' "${reponse##*$'\n'}" "${reponse%$'\n'*}"
+}
+
+# appeler MÉTHODE CHEMIN [CORPS] : comme api, et range le résultat dans le
+# shell courant — le corps dans RETOUR, le code dans API_CODE. Un appel lu par
+# « $(api …) » tourne dans un sous-shell : API_CODE y disparaissait, et le
+# script s'arrêtait sur « unbound variable » (vu au rodage).
+appeler() {
+	local brut
+	brut=$(api "$@")
+	API_CODE=${brut%%$'\n'*}
+	RETOUR=${brut#*$'\n'}
 }
 
 etape "Jeton"
-RETOUR=$(api GET /users/current)
+appeler GET /users/current
 [ "$API_CODE" = "200" ] ||
 	die "jeton refusé ou domaine pas encore créé (code ${API_CODE}) : connecter d'abord un administrateur au tableau de bord"
 ok "jeton accepté"
@@ -85,7 +95,7 @@ cle=$(env_get NETBIRD_SETUP_KEY)
 if [ -n "$cle" ] && [ "$NOUVELLE" = false ]; then
 	ok "NETBIRD_SETUP_KEY déjà dans .env : conservé (--nouvelle-cle pour en créer une autre)"
 else
-	RETOUR=$(api GET /setup-keys)
+	appeler GET /setup-keys
 	[ "$API_CODE" = "200" ] || die "lecture des clés de mise en route : code ${API_CODE}"
 	if /usr/bin/grep -q "\"name\":\"${NOM_CLE}\"" <<< "$RETOUR"; then
 		# L'API ne redonne jamais la valeur d'une clé déjà créée.
@@ -93,7 +103,7 @@ else
 		echo >&2
 		[ -n "$cle" ] || die "la révoquer dans le tableau de bord (Setup Keys), puis relancer"
 	else
-		RETOUR=$(api POST /setup-keys "{\"name\":\"${NOM_CLE}\",\"type\":\"reusable\",\"expires_in\":2592000,\"usage_limit\":0,\"auto_groups\":[],\"revoked\":false}")
+		appeler POST /setup-keys "{\"name\":\"${NOM_CLE}\",\"type\":\"reusable\",\"expires_in\":2592000,\"usage_limit\":0,\"auto_groups\":[],\"revoked\":false}"
 		[ "$API_CODE" = "200" ] || die "création de la clé : code ${API_CODE} — ${RETOUR}"
 		cle=$(printf '%s' "$RETOUR" | sed -n 's/.*"key":"\([^"]*\)".*/\1/p')
 		[ -n "$cle" ] || die "création de la clé : valeur absente de la réponse"
@@ -109,16 +119,16 @@ corps=$(printf '{"name":"%s","description":"Noms internes FIDFH : resolveur de l
 	"$NOM_GROUPE" "$FIDFH_IP" \
 	"$(env_get FIDFH_FQDN_INTRANET)" "$(env_get FIDFH_FQDN_SUITE)" "$(env_get FIDFH_FQDN_MONITORING)" \
 	"$(env_get FIDFH_FQDN_INTRANET)" "$(env_get FIDFH_FQDN_SUITE)" "$(env_get FIDFH_FQDN_MONITORING)")
-RETOUR=$(api GET /dns/nameservers)
+appeler GET /dns/nameservers
 [ "$API_CODE" = "200" ] || die "lecture des groupes de serveurs de noms : code ${API_CODE}"
 if /usr/bin/grep -q "\"name\":\"${NOM_GROUPE}\"" <<< "$RETOUR"; then
 	identifiant=$(printf '%s' "$RETOUR" | sed -n "s/.*{\"id\":\"\([^\"]*\)\",\"name\":\"${NOM_GROUPE}\".*/\1/p")
 	[ -n "$identifiant" ] || die "groupe « ${NOM_GROUPE} » trouvé sans identifiant : le supprimer dans le tableau de bord (Networking → DNS), puis relancer"
-	RETOUR=$(api PUT "/dns/nameservers/${identifiant}" "$corps")
+	appeler PUT "/dns/nameservers/${identifiant}" "$corps"
 	[ "$API_CODE" = "200" ] || die "mise à jour du groupe : code ${API_CODE} — ${RETOUR}"
 	ok "groupe remis aux valeurs attendues (tous les pairs, trois noms internes)"
 else
-	RETOUR=$(api POST /dns/nameservers "$corps")
+	appeler POST /dns/nameservers "$corps"
 	[ "$API_CODE" = "200" ] || die "création du groupe : code ${API_CODE} — ${RETOUR}"
 	ok "groupe créé (tous les pairs, trois noms internes)"
 fi

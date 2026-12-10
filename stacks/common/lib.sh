@@ -105,7 +105,9 @@ fidfh_apps() {
 	case "$1" in
 	proxy) echo "id extranet formations chat visio sfu vpn" ;;
 	keycloak) echo "id" ;;
-	frappe) echo "formations chat visio" ;;
+	# La visio (Frappe Suite) attend une version installable de Suite : voir
+	# docs/decisions.md.
+	frappe) echo "formations chat" ;;
 	drupal) echo "extranet" ;;
 	sfu) echo "sfu" ;;
 	vpn) echo "vpn" ;;

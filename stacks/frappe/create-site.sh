@@ -116,10 +116,21 @@ case "$DISABLE_PASSWORD_LOGIN$SSO_AUTO_REDIRECT" in
 esac
 
 SITE="$CLIENT.$SITE_SUFFIX"
+# Le nom public, sans port, dès que le site est servi en https : c'est
+# l'inverseur de la pile (ou celui de la DMZ) qui reçoit le visiteur, sur le
+# 443 du schéma ; le 8080 interne n'apparaît dans aucune adresse. host_name
+# en découle, et avec lui l'URI de rappel OIDC : avec un port (vu au rodage :
+# « https://test-formations.fidfh.org:8080 »), Keycloak refuserait le rappel.
 HOST=$SITE
-case "$SITE_SCHEME:$HTTP_PORT" in
-	http:80 | https:443) ;;
-	*) HOST="$SITE:$HTTP_PORT" ;;
+case "$SITE_SCHEME" in
+	https) ;;
+	http)
+		case "$HTTP_PORT" in
+		80) ;;
+		*) HOST="$SITE:$HTTP_PORT" ;;
+		esac
+		;;
+	*) die "SITE_SCHEME invalide" ;;
 esac
 SITE_URL="$SITE_SCHEME://$HOST"
 

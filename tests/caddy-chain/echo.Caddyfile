@@ -1,5 +1,0 @@
-# Tient le rôle des applications (Frappe, Keycloak) : il répond ce qu'il a
-# reçu de « edge ».
-:80 {
-	respond "xff=[{http.request.header.x-forwarded-for}] proto=[{http.request.header.x-forwarded-proto}] host=[{http.request.header.x-forwarded-host}]"
-}
