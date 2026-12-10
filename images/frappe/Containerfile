@@ -214,7 +214,12 @@ ARG SUITE_BRANCH=v0.1.0
 ARG PNPM_VERSION=12.10.1
 RUN cd /home/frappe/frappe-bench \
   && git clone --branch ${SUITE_BRANCH} --depth 1 --origin upstream ${SUITE_REPO} apps/suite \
+  # bench init écrit sites/apps.txt sans retour à la ligne final : « echo suite »
+  # collait à la dernière ligne, et l'application « raven » devenait
+  # « ravensuite », introuvable à l'import (vu à la construction).
+  && { [ -z "$(tail -c1 sites/apps.txt)" ] || echo >> sites/apps.txt; } \
   && echo suite >> sites/apps.txt \
+  && grep -qx suite sites/apps.txt \
   && cd apps/suite \
   && corepack prepare pnpm@${PNPM_VERSION} --activate \
   && pnpm install --frozen-lockfile --config.confirm-modules-purge=false
