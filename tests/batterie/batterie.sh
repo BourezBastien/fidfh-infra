@@ -53,7 +53,7 @@ trap - ERR
 shopt -s extglob
 
 [ "$(id -u)" = 0 ] || die "à lancer en root sur l'hôte Proxmox"
-[ -x /root/fidfh/factory/id_automation ] || die "clé d'automatisation absente : déployer d'abord par les commandes de machine"
+[ -r /root/fidfh/factory/id_automation ] || die "clé d'automatisation absente : déployer d'abord par les commandes de machine"
 
 TOUS=(S1 S2 S3 S4 S5 S6 S7 S8 S9 R1 R2 R3 R4 R5 R6 A1 A2 A3 A4 A5 A6 A7 A8 A9 V1 V2 V3 V4 V5 I1 I2 I3 I4 I5 M1 M2 M3 M4 M5)
 ROLES=(proxy keycloak frappe drupal sfu vpn frappe-int drupal-int monitoring)
