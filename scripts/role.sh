@@ -147,13 +147,18 @@ fi
 # apporté à chaque VM au même chemin. Les conteneurs qui appellent un nom de
 # la zone montrent ce fichier. Avec de vrais certificats, il n'y a rien à
 # relever et le faisceau vaut les autorités publiques seules.
+# Deux commandes de machine peuvent passer en même temps : l'une lit un de ces
+# fichiers pendant que l'autre l'écrit. Chacun est donc terminé avant d'être
+# rangé sous son nom (écrit sur place, il serait lu à moitié : un faisceau ou
+# un secret tronqué dans une VM, sans autre signe qu'un TLS ou un SSO refusé).
 relever_racine() {
 	case "$ROLE" in
 	proxy | vpn) vm_ssh "test -s /opt/fidfh/common/ca-root.crt" || return 0 ;;
 	*) return 0 ;;
 	esac
 	mkdir -p "$SECRETS_DIR"; chmod 700 "$SECRETS_DIR"
-	vm_ssh "cat /opt/fidfh/common/ca-root.crt" > "$SECRETS_DIR/ca-root-$ROLE.crt"
+	vm_ssh "cat /opt/fidfh/common/ca-root.crt" > "$SECRETS_DIR/ca-root-$ROLE.crt.nouveau"
+	mv -f "$SECRETS_DIR/ca-root-$ROLE.crt.nouveau" "$SECRETS_DIR/ca-root-$ROLE.crt"
 }
 
 composer_faisceau() {
@@ -164,7 +169,8 @@ composer_faisceau() {
 		[ -f "$f" ] && fichiers+=("$f")
 	done
 	[ "${#fichiers[@]}" -gt 0 ] || return 0
-	cat "${fichiers[@]}" > "$SECRETS_DIR/ca-bundle.crt"
+	cat "${fichiers[@]}" > "$SECRETS_DIR/ca-bundle.crt.nouveau"
+	mv -f "$SECRETS_DIR/ca-bundle.crt.nouveau" "$SECRETS_DIR/ca-bundle.crt"
 }
 
 # Le faisceau est apporté à chaque VM dès qu'il a été composé (après le premier
@@ -203,8 +209,9 @@ vm_ssh "sh -c 'cd /opt/fidfh/$STACK && bash check.sh'"
 if vm_ssh "test -f /opt/fidfh/.secrets-export.env"; then
 	mkdir -p "$(dirname "$SECRETS_DIR")" "$SECRETS_DIR"
 	chmod 700 "$(dirname "$SECRETS_DIR")" "$SECRETS_DIR"
-	vm_ssh "cat /opt/fidfh/.secrets-export.env" > "$SECRETS_DIR/$ROLE.env"
-	chmod 600 "$SECRETS_DIR/$ROLE.env"
+	vm_ssh "cat /opt/fidfh/.secrets-export.env" > "$SECRETS_DIR/$ROLE.env.nouveau"
+	chmod 600 "$SECRETS_DIR/$ROLE.env.nouveau"
+	mv -f "$SECRETS_DIR/$ROLE.env.nouveau" "$SECRETS_DIR/$ROLE.env"
 	echo "  secrets partagés déclarés par $ROLE : rapportés sur l'hôte ($SECRETS_DIR/$ROLE.env)"
 fi
 
