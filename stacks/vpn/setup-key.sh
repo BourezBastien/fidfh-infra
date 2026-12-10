@@ -34,7 +34,6 @@
 
 set -euo pipefail
 . /opt/fidfh/common/lib.sh
-FIDFH_ECHECS=0
 
 [ -f .env ] || die ".env absent : lancer d'abord install.sh"
 command -v curl >/dev/null || die "curl est requis"

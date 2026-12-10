@@ -158,6 +158,7 @@ services:
     volumes:
       - netbird-management:/var/lib/netbird
       - ./management.json:/etc/netbird/management.json:ro
+      - /opt/fidfh/common/ca-root.crt:/etc/ssl/certs/fidfh-ca-root.crt:ro
     # Le nom public est résolu vers le proxy de la DMZ : la configuration
     # OIDC, les clés et l'API d'administration de Keycloak sont des URL
     # https de ce nom, et le trajet reste dans la DMZ. Comme pour la pile
@@ -169,10 +170,6 @@ services:
     # (autorisations publiques et racines locales) est apporté par role.sh.
     environment:
       SSL_CERT_FILE: /etc/ssl/certs/fidfh-ca-root.crt
-    volumes:
-      - netbird-management:/var/lib/netbird
-      - ./management.json:/etc/netbird/management.json:ro
-      - /opt/fidfh/common/ca-root.crt:/etc/ssl/certs/fidfh-ca-root.crt:ro
     depends_on:
       keycloak:
         condition: service_healthy

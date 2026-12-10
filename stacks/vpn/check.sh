@@ -16,7 +16,6 @@
 
 set -euo pipefail
 . /opt/fidfh/common/lib.sh
-FIDFH_ECHECS=0
 
 [ -f .env ] || die ".env absent : lancer d'abord install.sh"
 command -v curl >/dev/null || die "curl est requis"
@@ -83,12 +82,15 @@ code_nom_interne() {
 echo "== 1. Conteneurs"
 conteneur() {	# conteneur SERVICE ATTENDU (« running healthy », « running sans », « exited 0 »)
 	local obtenu
-	if [ "$2" = exited* ]; then
+	case $2 in
+	exited*)
 		obtenu=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "fidfh-vpn-$1-1" 2>/dev/null || echo absent)
-	else
+		;;
+	*)
 		obtenu=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}sans{{end}}' \
 			"fidfh-vpn-$1-1" 2>/dev/null || echo absent)
-	fi
+		;;
+	esac
 	controle "$1" "$2" "$obtenu"
 }
 # Les images NetBird « signal » et « relay », le tableau de bord et CoreDNS

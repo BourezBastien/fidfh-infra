@@ -29,7 +29,6 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 SSO_APP=fidfh_sso # app de l'image : clé Keycloak, départ direct, rôles
 APPS_PAR_DEFAUT=(payments lms raven fidfh_sso) # lms exige payments : cet ordre compte
 KEY_NAME=keycloak # nom du Social Login Key, forgé par Frappe depuis « Keycloak »
-REDIRECT_PATH=/api/method/frappe.integrations.oauth2_logins.login_via_keycloak
 # Les hooks de l'app, contrôlés un par un une fois le site créé.
 SSO_HOOKS=(
 	"before_request:$SSO_APP.sso_redirect.redirect_to_sso"

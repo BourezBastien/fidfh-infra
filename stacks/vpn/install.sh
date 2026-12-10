@@ -24,7 +24,6 @@
 
 set -euo pipefail
 . /opt/fidfh/common/lib.sh
-FIDFH_ECHECS=0
 
 [ "$(id -u)" = 0 ] || die "à lancer en root dans la VM"
 command -v docker >/dev/null || die "docker est requis dans la VM"

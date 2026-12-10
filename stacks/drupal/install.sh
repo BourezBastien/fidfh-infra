@@ -32,7 +32,6 @@
 
 . /opt/fidfh/common/lib.sh
 
-PILE=drupal
 CLIENT_OIDC=openid_connect.client.keycloak
 
 [ "$(id -u)" = 0 ] || die "à lancer en root dans la VM"

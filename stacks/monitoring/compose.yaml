@@ -129,15 +129,14 @@ services:
       GF_AUTH_GENERIC_OAUTH_NAME_ATTRIBUTE_PATH: name
       GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: "contains(groups[*], 'supervision') && 'GrafanaAdmin'"
       GF_AUTH_GENERIC_OAUTH_ALLOW_ASSIGN_GRAFANA_ADMIN: "true"
+      # Autorités reconnues pour ce trajet en TLS (Go lit SSL_CERT_FILE) : le
+      # faisceau apporté par role.sh — autorités publiques, et racines locales
+      # des proxys tant que le jeton Cloudflare manque.
+      SSL_CERT_FILE: /etc/ssl/certs/fidfh-ca-root.crt
     extra_hosts:
       # Grafana joint Keycloak Interne par son nom public, résolu ici vers
       # l'adresse interne du VPN : le trafic ne sort pas du réseau interne.
       - "${KEYCLOAK_HOSTNAME:?KEYCLOAK_HOSTNAME_manquant_dans_.env}:${VPN_IP:?VPN_IP_manquant_dans_.env}"
-    # Autorités reconnues pour ce trajet en TLS (Go lit SSL_CERT_FILE) : le
-    # faisceau apporté par role.sh — autorités publiques, et racines locales
-    # des proxys tant que le jeton Cloudflare manque.
-    environment:
-      SSL_CERT_FILE: /etc/ssl/certs/fidfh-ca-root.crt
     volumes:
       - grafana-data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
