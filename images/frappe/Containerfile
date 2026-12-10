@@ -253,10 +253,11 @@ COPY --from=fidfh_sso --chown=frappe:0 pyproject.toml README.md /home/frappe/fra
 # application n'est pas celui de ses sources.
 RUN cd /home/frappe/frappe-bench && find apps -name __pycache__ -prune -exec rm -rf {} + \
   && /home/frappe/frappe-bench/env/bin/pip install -q $(for app in apps/*/; do printf -- '-e %s ' "$app"; done) \
-  && /home/frappe/frappe-bench/env/bin/python -c 'import frappe, lms, raven, os
-for m in (frappe, lms, raven):
-    attendu = os.path.join("/home/frappe/frappe-bench/apps", m.__name__, m.__name__)
-    assert os.path.realpath(os.path.dirname(m.__file__)) == os.path.realpath(attendu), m.__file__'
+  && for app in frappe lms raven; do \
+       sources="$(cd /home/frappe/frappe-bench/apps/$app/$app && pwd -P)"; \
+       module="$(/home/frappe/frappe-bench/env/bin/python -c "import $app, os; print(os.path.realpath(os.path.dirname($app.__file__)))")"; \
+       test "$module" = "$sources" || { echo "DMZ : $app est chargée de $module et non de ses sources" >&2; exit 1; }; \
+     done
 
 # DMZ: ressources de Suite (huit constructions vite : interface, Writer,
 # Sheets, Slides, Meet), puis retrait de son historique Git comme pour les
