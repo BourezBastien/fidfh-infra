@@ -97,6 +97,12 @@ if mkdir -p /var/log/fidfh 2>/dev/null; then
 	sfdisk -d "$disque" > /var/log/fidfh/table-disque-avant.txt 2>/dev/null || true
 fi
 
+# assez AVANT CIBLE : y a-t-il vraiment à gagner ? L'installateur laisse en fin
+# de disque un mébioctet de marge (secteurs d'alignement) : un disque de la
+# bonne taille en « gagne » autant, et n'a pas à être réécrit — le noyau
+# refusait du reste l'agrandissement (vu au rodage). Seuil : environ 1 Gio.
+assez() { [ $((($2 - $1) / 2048)) -ge 1020 ]; }
+
 # --- 1. La partition -----------------------------------------------------------
 # Sur le disque : la partition étendue d'abord (la logique doit tenir dedans),
 # puis la partition. « --no-reread » : le disque est en service.
@@ -107,18 +113,18 @@ ecrire() {
 }
 if [ -n "${etendue:-}" ]; then
 	cible=$((total - etendue_debut))
-	if [ "$etendue_taille" -lt "$cible" ]; then
+	if assez "$etendue_taille" "$cible"; then
 		ecrire "étendue $etendue" "size=$cible, type=f" "${etendue##*[a-z]}"
 		echo "  OK  partition étendue $etendue : $(gio $((etendue_taille * 512))) → $(gio $((cible * 512))) Gio (sur le disque)"
 	fi
 fi
 cible=$((total - debut))
-if [ "$taille" -lt "$cible" ]; then
+if assez "$taille" "$cible"; then
 	ecrire "$part" "size=$cible, type=$genre" "$numero"
 fi
 # Dans le noyau : seul le nouvel agrandissement est à annoncer.
 avant=$(secteurs "$part")
-if [ "$avant" -lt "$cible" ]; then
+if assez "$avant" "$cible"; then
 	sortie=$(resizepart "$disque" "$numero" "$cible" 2>&1) ||
 		die "le noyau refuse l'agrandissement de $part (il faut un redémarrage de la VM) : $sortie"
 fi
