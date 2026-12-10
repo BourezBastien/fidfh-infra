@@ -49,7 +49,7 @@ services:
         bench set-config -g redis_queue "redis://$$REDIS_QUEUE";
         bench set-config -g redis_socketio "redis://$$REDIS_QUEUE";
         bench set-config -gp socketio_port $$SOCKETIO_PORT;
-        bench set-config -gp chromium_path /usr/lib/chromium/chromium-headless-shell;
+        bench set-config -g chromium_path /usr/lib/chromium/chromium-headless-shell;
     environment:
       DB_HOST: db
       DB_PORT: "3306"

@@ -224,20 +224,6 @@ ok "realm $REALM, clients, groupes : réglés (docker compose logs keycloak-conf
 wait_healthy 300 || die "conteneurs non prêts"
 ok "tous les conteneurs prêts"
 
-# Racine de l'autorité locale, s'il y en a une : exportée au chemin que
-# role.sh relève (il la joint au faisceau de confiance des autres machines).
-if [ "$(env_get TLS_MODE)" = interne ]; then
-	n=0
-	until docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt conf/root.crt >/dev/null 2>&1; do
-		n=$((n + 1))
-		[ "$n" -lt 24 ] || die "racine de l'autorité locale de Caddy introuvable"
-		sleep 5
-	done
-	mkdir -p /opt/fidfh/common
-	cp conf/root.crt /opt/fidfh/common/ca-root.crt
-	echo "  racine de l'autorité locale exportée (/opt/fidfh/common/ca-root.crt)"
-fi
-
 # --- Clé de mise en route et noms internes --------------------------------------
 # En environnement de test, personne n'ouvre le tableau de bord : jeton-admin.py
 # en joue le rôle avec le compte de test « alice » (connexion à Keycloak Interne
@@ -280,6 +266,24 @@ code=$(code_ecouteur /api/)
 case "$code" in 2?? | 3?? | 4??) ok "API de gestion NetBird répond sur /api/ ($code)" ;; *) ko "API de gestion NetBird sur /api/ : code $code" ;; esac
 code=$(code_ecouteur /)
 case "$code" in 2?? | 3??) ok "tableau de bord NetBird répond sur / ($code)" ;; *) ko "tableau de bord NetBird sur / : code $code" ;; esac
+
+# Racine de l'autorité locale, s'il y en a une : exportée au chemin que
+# role.sh relève (il la joint au faisceau de confiance des autres machines,
+# et le rapporte à cette VM aussitôt). Dernier geste d'ici, après le passage
+# sans navigateur et les contrôles : entre cet écrit et le retour du faisceau,
+# le fichier ne porte que cette racine, et le conteneur « management », qui le
+# monte, ne reconnaît plus alors le TLS du proxy de la DMZ.
+if [ "$(env_get TLS_MODE)" = interne ]; then
+	n=0
+	until docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt conf/root.crt >/dev/null 2>&1; do
+		n=$((n + 1))
+		[ "$n" -lt 24 ] || die "racine de l'autorité locale de Caddy introuvable"
+		sleep 5
+	done
+	mkdir -p /opt/fidfh/common
+	cp conf/root.crt /opt/fidfh/common/ca-root.crt
+	echo "  racine de l'autorité locale exportée (/opt/fidfh/common/ca-root.crt)"
+fi
 
 etape "Secrets partagés"
 # Lignes « NOM=valeur », lues par role.sh et apportées aux autres piles.

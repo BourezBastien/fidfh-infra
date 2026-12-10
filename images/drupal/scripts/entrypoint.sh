@@ -58,9 +58,13 @@ masquer() {
 # est jetable : rien de sa session ne reste dans les volumes. Plus de mémoire
 # qu'au service web (512 Mio au lieu de 256) : l'installation charge la
 # distribution entière ; ce réglage ne vaut que pour ces appels.
+# Le point d'entrée est le PHP de drush. « vendor/bin/drush » (et
+# « vendor/drush/drush/drush ») sont des procurations de shell : données à
+# « php », elles s'impriment et rendent 0 sans rien faire. Vu au premier
+# rodage : « installation » sans erreur, base vide, et le marqueur écrit.
 drupal_drush() {
 	setpriv --reuid=33 --regid=33 --init-groups env HOME=/tmp/fidfh-home \
-		php -d memory_limit=512M /opt/drupal/vendor/bin/drush "$@"
+		php -d memory_limit=512M /opt/drupal/vendor/drush/drush/drush.php "$@"
 }
 
 [ "$(id -u)" = 0 ] || die "le point d'entrée s'exécute en root (maîtres PHP-FPM et nginx)"
@@ -128,6 +132,10 @@ else
 		--yes 2>&1 | masquer; then
 		die "l'installation d'Open Intranet a échoué (détails ci-dessus)"
 	fi
+	# Le code de sortie ne suffit pas (voir drupal_drush) : la base doit avoir
+	# reçu ses tables.
+	[ "$(php /usr/local/lib/fidfh/etat-base.php)" = pleine ] ||
+		die "l'installation s'est annoncée terminée sans écrire une seule table dans la base"
 
 	etape "Activation d'openid_connect et de fidfh_sso_drupal"
 	# Jusqu'à ce que la pile écrive les réglages SSO (install.sh), le module
@@ -139,6 +147,12 @@ else
 	if ! drupal_drush cache:rebuild 2>&1 | masquer; then
 		die "la reconstruction des caches a échoué (détails ci-dessus)"
 	fi
+	# Même contrôle que pour l'installation : les deux modules sont activés.
+	modules_actifs=$(drupal_drush pm:list --status=enabled --type=module --field=name 2>/dev/null || true)
+	for module in openid_connect fidfh_sso_drupal; do
+		/usr/bin/grep -qx "$module" <<< "$modules_actifs" ||
+			die "le module $module n'est pas activé après l'installation"
+	done
 
 	touch "$MARQUEUR"
 	etape "Site installé"

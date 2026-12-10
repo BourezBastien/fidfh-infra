@@ -181,9 +181,12 @@ COPY --chmod=755 scripts/entrypoint.sh /usr/local/bin/entrypoint.sh
 #                        export de la configuration)
 # Le profil appelle « drush » par son nom pendant l'installation : un lien
 # depuis le PATH.
-# Les trois derniers contrôles arrêtent la construction ici, et non au
+# Les quatre derniers contrôles arrêtent la construction ici, et non au
 # premier appel : faute de syntaxe d'un PHP du module, configuration nginx
-# refusée, API d'openid_connect dont le module dépend et qui aurait changé.
+# refusée, API d'openid_connect dont le module dépend et qui aurait changé,
+# et drush qui répond par son point d'entrée PHP — celui de l'entrypoint.sh
+# (« vendor/bin/drush » est une procuration de shell : donnée à php, elle
+# s'imprime et rend 0 sans rien faire).
 RUN install -d -o 33 -g 33 -m 0775 /opt/drupal/web/sites/default/files \
         /opt/drupal/web/libraries \
     && install -d -o 33 -g 33 -m 0770 /opt/drupal/web/sites/private_files \
@@ -194,7 +197,9 @@ RUN install -d -o 33 -g 33 -m 0775 /opt/drupal/web/sites/default/files \
     && find /opt/drupal/web/modules/custom/fidfh_sso_drupal /usr/local/lib/fidfh -name '*.php' -print0 \
         | xargs -0 -r -n 1 php -l >/dev/null \
     && nginx -t \
-    && php /usr/local/lib/fidfh/check-oidc-api.php
+    && php /usr/local/lib/fidfh/check-oidc-api.php \
+    && cd /opt/drupal \
+    && php -d memory_limit=512M vendor/drush/drush/drush.php --version >/dev/null
 
 WORKDIR /opt/drupal/web
 
