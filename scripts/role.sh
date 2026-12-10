@@ -133,9 +133,22 @@ vm_ssh "sh -c 'cd /opt/fidfh/common && bash install-commun.sh'"
 # --- 4. Secrets partagés et faisceau de confiance ---------------------------------
 # Les secrets que d'autres piles ont déclarés (clients SSO) sont apportés de
 # l'hôte dans /opt/fidfh/.secrets.env (0600) par l'entrée standard de SSH.
-if ls "$SECRETS_DIR"/*.env >/dev/null 2>&1; then
-	etape "Secrets partagés apportés à la VM ($(ls "$SECRETS_DIR"/*.env | wc -l) fichier(s), non affichés)"
-	vm_ssh "sh -c 'umask 077; cat > /opt/fidfh/.secrets.env'" < <(cat "$SECRETS_DIR"/*.env)
+# Le jeton Cloudflare (cloudflare.env) ne sert qu'à émettre les certificats
+# (défis DNS-01) : il n'est apporté qu'aux deux piles qui le font, et à aucune
+# autre machine.
+secrets_a_apporter=()
+for fichier in "$SECRETS_DIR"/*.env; do
+	[ -f "$fichier" ] || continue
+	case "$fichier" in
+	*/cloudflare.env)
+		case "$ROLE" in proxy | vpn) ;; *) continue ;; esac
+		;;
+	esac
+	secrets_a_apporter+=("$fichier")
+done
+if [ "${#secrets_a_apporter[@]}" -gt 0 ]; then
+	etape "Secrets partagés apportés à la VM (${#secrets_a_apporter[@]} fichier(s), non affichés)"
+	vm_ssh "sh -c 'umask 077; cat > /opt/fidfh/.secrets.env'" < <(cat "${secrets_a_apporter[@]}")
 else
 	vm_ssh "rm -f /opt/fidfh/.secrets.env"
 fi
