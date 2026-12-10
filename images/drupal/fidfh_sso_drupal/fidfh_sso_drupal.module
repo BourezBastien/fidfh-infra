@@ -1,0 +1,52 @@
+<?php
+
+/**
+ * @file
+ * Connexion unique : ce que le module décide à la connexion.
+ */
+
+declare(strict_types=1);
+
+/**
+ * Refuse la connexion d'un compte qui n'appartient à aucun groupe requis.
+ *
+ * Keycloak sait connecter n'importe quel compte de son realm ; ce site ne
+ * s'adresse pas à tous. Les groupes qui l'ouvrent sont dans
+ * « fidfh_sso_drupal.settings : groupes_exiges », écrits par
+ * stacks/drupal/install.sh selon le rôle (extranet, intranet) ; une liste vide
+ * y admet tout compte. Les groupes de l'utilisateur sont ceux que le
+ * fournisseur annonce dans userinfo (« groups », par le mapper du client).
+ *
+ * Point d'entrée « openid_connect_pre_authorize » du module openid_connect
+ * (openid_connect.api.php) : FAUX refuse la connexion, avant qu'un compte soit
+ * créé ou qu'une session s'ouvre.
+ *
+ * @param \Drupal\user\UserInterface|false $account
+ *   Le compte lié à cet utilisateur du fournisseur, FAUX s'il n'y en a pas.
+ * @param array $context
+ *   Jetons, informations utilisateur (« userinfo »), client, « sub ».
+ *
+ * @return bool
+ *   VRAI, sauf refus.
+ */
+function fidfh_sso_drupal_openid_connect_pre_authorize($account, array $context): bool {
+  $exiges = \Drupal::config('fidfh_sso_drupal.settings')->get('groupes_exiges') ?? [];
+  if (!is_array($exiges) || $exiges === []) {
+    return TRUE;
+  }
+
+  $groupes = $context['userinfo']['groups'] ?? [];
+  if (!is_array($groupes)) {
+    $groupes = [$groupes];
+  }
+  if (array_intersect(array_map('strval', $groupes), array_map('strval', $exiges)) !== []) {
+    return TRUE;
+  }
+
+  \Drupal::logger('fidfh_sso_drupal')->notice('Connexion refusée : ce compte n appartient à aucun groupe requis (sub @sub).', [
+    '@sub' => (string) ($context['sub'] ?? ''),
+  ]);
+  \Drupal::messenger()->addError("Ce compte n'a pas accès à ce site : il n'appartient à aucun des groupes autorisés.");
+  return FALSE;
+}
+

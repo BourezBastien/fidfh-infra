@@ -195,8 +195,8 @@ RUN install -d -o 33 -g 33 -m 0775 /opt/drupal/web/sites/default/files \
         /var/lib/fidfh-drupal/config-sync \
     && install -d -o 33 -g 33 -m 0755 /run/php-fpm \
     && ln -s /opt/drupal/vendor/bin/drush /usr/local/bin/drush \
-    && find /opt/drupal/web/modules/custom/fidfh_sso_drupal /usr/local/lib/fidfh -name '*.php' -print0 \
-        | xargs -0 -r -n 1 php -l >/dev/null \
+    && find /opt/drupal/web/modules/custom/fidfh_sso_drupal /usr/local/lib/fidfh -type f | grep -E '\.(php|module)$' \
+        | xargs -r -n 1 php -l >/dev/null \
     && nginx -t \
     && php /usr/local/lib/fidfh/check-oidc-api.php \
     && php /usr/local/lib/fidfh/check-trusted-host.php \

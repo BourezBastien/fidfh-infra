@@ -108,6 +108,8 @@ case "${FIDFH_ROLE:-}" in
 		SECRET=SSO_PUBLIC_DRUPAL
 		PILE_SOURCE=keycloak
 		ADRESSE_SSO=$(fidfh_ip proxy)
+		# Groupes du realm Public qui ouvrent l'extranet.
+		GROUPES_SSO="lms-student formations"
 		;;
 	drupal-int)
 		APPLICATION=intranet
@@ -117,6 +119,8 @@ case "${FIDFH_ROLE:-}" in
 		SECRET=SSO_INTERNE_DRUPAL
 		PILE_SOURCE=vpn
 		ADRESSE_SSO=$(fidfh_ip vpn)
+		# Groupes du realm Interne qui ouvrent l'intranet.
+		GROUPES_SSO="formations supervision"
 		;;
 	*)
 		die "FIDFH_ROLE doit valoir « drupal » ou « drupal-int » (lu : « ${FIDFH_ROLE:-vide} ») : lancer par scripts/role.sh"
@@ -246,6 +250,11 @@ unset secret_client
 # de santé. fidfh_sso_drupal assure déjà cette redirection, avec ses dispenses :
 # celle de la distribution est coupée, pour qu'une seule décide.
 regler anonymous_redirect.settings enable_redirect false yaml
+
+# Seuls les comptes d'au moins un de ces groupes entrent (point d'entrée
+# « openid_connect_pre_authorize » de fidfh_sso_drupal) : un compte sans aucun
+# n'a ni session, ni compte créé.
+regler_liste fidfh_sso_drupal.settings groupes_exiges $GROUPES_SSO
 
 # --- 5. Caches ------------------------------------------------------------------
 drupal_drush cache:rebuild >/dev/null || die "drush cache:rebuild a échoué"

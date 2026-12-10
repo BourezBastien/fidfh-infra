@@ -81,8 +81,40 @@ foreach ([
 	[OpenIDConnectClaims::class, 'getScopes'],
 ] as [$classe, $methode]) {
 	if (!method_exists($classe, $methode)) {
-		$erreurs[] = "méthode absente : $classe::$methode()";
+        $erreurs[] = "méthode absente : $classe::$methode()";
+    }
+}
+
+// --- 2b. Le point d'entrée d'autorisation que le module implémente -------------
+// fidfh_sso_drupal.module refuse, par « openid_connect_pre_authorize », la
+// connexion d'un compte sans groupe requis : il lit $context['userinfo'] et
+// rend FAUX pour refuser. Les deux doivent rester vrais dans openid_connect.
+$api = '';
+foreach (glob(OPENID_CONNECT . '/*.api.php') ?: [] as $fichier) {
+	$api .= (string) file_get_contents($fichier);
+}
+if (preg_match('/function hook_openid_connect_pre_authorize\s*\(/', $api) !== 1) {
+	$erreurs[] = "point d'entrée absent d'openid_connect : hook_openid_connect_pre_authorize()";
+}
+elseif (preg_match('/^function hook_openid_connect_pre_authorize\s*\([^)]*array\s+\$context/im', $api) !== 1) {
+	$erreurs[] = "hook_openid_connect_pre_authorize() ne reçoit plus le contexte en second argument";
+}
+$lire_source = static function (string $chemin): string {
+	$contenu = file_get_contents($chemin);
+	return is_string($contenu) ? $contenu : '';
+};
+$autorisation = $lire_source(OPENID_CONNECT . '/src/OpenIDConnect.php');
+foreach ([
+	"le contexte porte « userinfo »" => "/'userinfo'\s*=>\s*\$userinfo/",
+	"FAUX, rendu par un module, refuse la connexion" => "/in_array\(FALSE,\s*\$results,\s*TRUE\)/",
+] as $attente => $motif) {
+	if (preg_match($motif, $autorisation) !== 1) {
+		$erreurs[] = "OpenIDConnect.php : $attente (fidfh_sso_drupal.module le suppose)";
 	}
+}
+$module_fonctions = $lire_source(MODULE . '/fidfh_sso_drupal.module');
+if (preg_match('/^function fidfh_sso_drupal_openid_connect_pre_authorize\s*\([^)]*array\s+\$context/m', $module_fonctions) !== 1) {
+	$erreurs[] = "fidfh_sso_drupal.module : point d'entrée openid_connect_pre_authorize mal déclaré";
 }
 
 // --- 3. Les chemins de routes que le module reconnaît --------------------------
