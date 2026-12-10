@@ -223,7 +223,10 @@ services:
       AUTH_AUTHORITY: ${KC_ISSUER:?KC_ISSUER absent du .env}
       AUTH_REDIRECT_URI: /nb-auth
       AUTH_SILENT_REDIRECT_URI: /nb-silent-auth
-      AUTH_SUPPORTED_SCOPES: openid profile email offline_access api
+      # Ceux de management.json (ligne de commande NetBird). Sans le « api » des
+      # exemples NetBird : Keycloak Interne ne le connaît pas, et refuse alors
+      # toute demande de connexion (« invalid_scope »).
+      AUTH_SUPPORTED_SCOPES: openid profile email offline_access
       USE_AUTH0: "false"
       # Derrière un proxy : ni TLS ni certificat ici.
       NGINX_SSL_PORT: "443"

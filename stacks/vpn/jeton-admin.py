@@ -45,7 +45,10 @@ import urllib.request
 
 CLIENT = "netbird_client"
 PORT_RESEAU = 53000
-SCOPES = "openid profile email offline_access api"
+# Ceux de management.json (ligne de commande). Le « api » des exemples NetBird
+# est une coutume d'Auth0 : Keycloak Interne ne le connaît pas et refuse toute
+# la demande (« invalid_scope ») — vu au rodage.
+SCOPES = "openid profile email offline_access"
 NOM_JETON = "fidfh-test"
 DUREE_JETON = 86400  # un jour : le temps du rodage
 ETAPES_MAX = 12
@@ -213,9 +216,14 @@ for etape in range(ETAPES_MAX):
         tracer("étape %s : %s %s" % (etape + 1, etat, "rappel du client" if suivante.startswith(rappel) else chemin_de(suivante)))
         if suivante.startswith(rappel):
             reponse = urllib.parse.parse_qs(urllib.parse.urlsplit(suivante).query)
-            code = (reponse.get("code") or [""])[0]
             if (reponse.get("state") or [""])[0] != etat_attendu:
                 arreter("état de la connexion inattendu (réponse d'un autre échange)")
+            code = (reponse.get("code") or [""])[0]
+            if not code:
+                # Un renvoi sans code porte le motif du refus (public, sans secret).
+                arreter("Keycloak a refusé la demande de connexion : %s — %s" % (
+                    (reponse.get("error") or ["sans motif"])[0],
+                    " ".join((reponse.get("error_description") or [""])[0].split())))
             break
         courante, methode, corps = suivante, "GET", None
         continue
