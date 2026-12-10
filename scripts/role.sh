@@ -28,6 +28,9 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "erreur : à lancer en root sur l'hôte Proxmox" >&2; exit 1; }
 die() { echo "erreur : $*" >&2; exit 1; }
 etape() { echo "== $(date '+%H:%M:%S') $*"; }
+# Une commande qui échoue arrête le script (set -e) : la fin du journal dit
+# toujours où, et que la machine n'est pas à jour.
+trap 'etape "ARRÊT : commande en échec (ligne $LINENO, code $?) — $ROLE/$ENV n est pas à jour"; etape "Cause : les lignes ci-dessus, ou « docker compose logs » dans /opt/fidfh/$STACK, dans la VM"' ERR
 
 ROLE=${1:-}
 ENV=${2:-test}
