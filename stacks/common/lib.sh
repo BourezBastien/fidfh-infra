@@ -110,9 +110,8 @@ fidfh_apps() {
 	case "$1" in
 	proxy) echo "id extranet formations chat visio sfu vpn" ;;
 	keycloak) echo "id" ;;
-	# La visio (Frappe Suite) attend une version installable de Suite : voir
-	# docs/decisions.md.
-	frappe) echo "formations chat" ;;
+	# La visio est un site Suite (Meet) sur la VM Frappe, lié au SFU de la VM sfu.
+	frappe) echo "formations chat visio" ;;
 	drupal) echo "extranet" ;;
 	sfu) echo "sfu" ;;
 	vpn) echo "vpn" ;;
@@ -321,6 +320,21 @@ wait_url() {
 
 # code_http URL : code de statut d'une requête GET sans suivre les redirections.
 code_http() { curl -s -o /dev/null -m 15 ${FIDFH_CACERT:+--cacert "$FIDFH_CACERT"} -w '%{http_code}' "$1" || echo 000; }
+# certificat_reconnu CIBLE [SNI] [CAFILE] : la poignée de main TLS de CIBLE
+# (« adresse:port ») sert-elle un certificat reconnu — par les autorités du
+# système, ou par celle que désigne CAFILE ? Rend 0 si oui. C'est elle qui dit
+# qu'un certificat est là, pas une ligne de journal : un conteneur recréé ne
+# redemande pas un certificat encore valable, et ne réécrit rien.
+certificat_reconnu() {
+	local cafile=${3:-/etc/ssl/certs/ca-certificates.crt}
+	echo | openssl s_client -connect "$1" -servername "${2:-${1%:*}}" -CAfile "$cafile" 2>/dev/null |
+		grep -q 'Verify return code: 0'
+}
+# certificat_emetteur CIBLE [SNI] : émetteur et date de fin du certificat servi.
+certificat_emetteur() {
+	echo | openssl s_client -connect "$1" -servername "${2:-${1%:*}}" 2>/dev/null |
+		openssl x509 -noout -issuer -enddate 2>/dev/null | tr '\n' ' ' | sed 's/issuer=//; s/ $//'
+}
 # entete_http URL NOM : valeur d'un en-tête de réponse (Location ; vide si absent).
 entete_http() {
 	curl -s -o /dev/null -m 15 ${FIDFH_CACERT:+--cacert "$FIDFH_CACERT"} -D - "$1" |

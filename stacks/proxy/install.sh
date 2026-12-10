@@ -73,17 +73,19 @@ relancer_si_change proxy "$(empreinte_fichiers Caddyfile conf/tls.caddy)" caddy
 wait_healthy 180 || { docker compose logs --tail 40 >&2; die "Caddy ne devient pas sain"; }
 if [ "$(env_get TLS_MODE)" = dns-01 ]; then
 	n=0
-	# Substitution de processus : le journal ne passe pas par un tube fermé
-	# par grep (SIGPIPE, pris pour un échec sous « pipefail »).
-	until /usr/bin/grep -q 'certificate obtained successfully' < <(docker compose logs --no-color caddy 2>/dev/null); do
+	# La poignée de main dit si le joker est servi (certificat_reconnu, lib.sh).
+	# Une ligne de journal ne le disait pas : un conteneur recréé ne redemande
+	# pas un certificat encore valable, et ne réécrit rien — trois minutes
+	# d'attente pour rien (vu au rodage).
+	until certificat_reconnu "$FIDFH_IP:443" "$(fidfh_fqdn id)"; do
 		n=$((n + 1))
 		if [ "$n" -ge 36 ]; then
 			docker compose logs --no-color --tail 30 caddy >&2
-			die "le certificat joker n'a pas été obtenu en 3 min (jeton Cloudflare, zone, ou DNS-01)"
+			die "aucun certificat reconnu n est servi en 3 min (jeton Cloudflare, zone, ou DNS-01)"
 		fi
 		sleep 5
 	done
-	echo "  certificat joker obtenu (DNS-01)"
+	echo "  certificat joker servi (DNS-01) : $(certificat_emetteur "$FIDFH_IP:443" "$(fidfh_fqdn id)")"
 	# Plus d'autorité locale : le fichier de confiance de la VM redevient le
 	# magasin du système, écrit sur place — un conteneur qui le monte garde le
 	# même fichier — et role.sh y apportera ensuite le faisceau. (Le retirer

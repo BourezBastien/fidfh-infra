@@ -3,24 +3,36 @@
 # Crée un site Frappe de la pile, avec la connexion obligatoire par Keycloak.
 # Un site par nom public, sur le même bench (l'en-tête Host choisit le site).
 #
-#   1. bench new-site <nom>, avec les applications demandées et fidfh_sso ;
+#   1. bench new-site <nom>, avec les applications demandées et fidfh_sso ; un
+#      site existant installe les applications nouvelles et migre quand l'image
+#      a changé depuis le dernier passage ;
 #   2. réglages du site : adresse publique (host_name), planificateur activé,
-#      départ direct vers Keycloak, correspondance « groupe Keycloak →
-#      Role Profile » (sso_role_profiles) ;
+#      renvoi de tout visiteur vers Keycloak (« sso_redirect_all »), chemins
+#      laissés aux visiteurs (« sso_open_paths »), groupes qui ouvrent le site
+#      (« sso_required_groups »), correspondance « groupe Keycloak → Role
+#      Profile » (sso_role_profiles), déconnexion qui ferme aussi la session
+#      Keycloak (« sso_logout_end_session ») ;
 #   3. Social Login Key « keycloak » : réglée par fidfh_sso d'après
 #      l'environnement du conteneur backend, comme après chaque migrate ;
 #   4. app fidfh_sso : ses hooks, contrôlés un un par un ;
-#   5. Role Profile « FIDFH Student » (groupe de test) ;
-#   6. voies de connexion sans Keycloak fermées (mot de passe, lien e-mail,
+#   5. Role Profile que la correspondance nomme, avec leurs rôles ;
+#   6. site Suite (la visio) : origine publique du SFU et secret des jetons ;
+#   7. voies de connexion sans Keycloak fermées (mot de passe, lien e-mail,
 #      inscription locale).
 #
 # Usage, en root DANS la VM (répertoire /opt/fidfh/frappe, par install.sh) :
 #   ./create-site.sh <préfixe-du-nom> [application…]
 #   ./create-site.sh test-formations payments lms
 #
-# Les paramètres sont lus dans .env (modèle : .env.example). Les secrets de
-# Keycloak ne passent pas par ce script : Compose les donne au conteneur
-# backend, et l'app les lit là.
+# Les paramètres sont lus dans .env (modèle : .env.example). Ceux de la
+# connexion unique ont une valeur par application — suffixe « _<APPLICATION> »
+# (formations, chat, visio, suite) —, sinon une valeur commune :
+#   SSO_ROLE_PROFILES_<APPLICATION>   sinon SSO_ROLE_PROFILES   (objet JSON)
+#   SSO_REQUIRED_GROUPS_<APPLICATION> (liste JSON)
+#   SSO_OPEN_PATHS_<APPLICATION>      sinon SSO_OPEN_PATHS      (liste JSON)
+# Les secrets de Keycloak ne passent pas par ce script : Compose les donne au
+# conteneur backend, et l'app les lit là. Le secret du SFU (SFU_SECRET, apporté
+# par la pile sfu) va de l'environnement du conteneur au site sans s'afficher.
 
 set -euo pipefail
 
@@ -34,10 +46,13 @@ SSO_HOOKS=(
 	"before_request:$SSO_APP.sso_redirect.redirect_to_sso"
 	"after_request:$SSO_APP.sso_redirect.mark_on_response"
 	"on_logout:$SSO_APP.sso_redirect.note_logout"
+	"on_social_login:$SSO_APP.access.refuse_without_group"
 	"on_social_login:$SSO_APP.roles.sync_role_profiles"
 	"after_migrate:$SSO_APP.setup_oidc.setup"
 )
-DEMO_ROLE_PROFILE="FIDFH Student"
+# Marque, dans le dossier du site, de l'image du dernier passage : elle change,
+# les applications sont réinstallées et le site migre.
+MARQUE_IMAGE=.fidfh-image
 
 die() {
 	echo "erreur : $*" >&2
@@ -50,6 +65,14 @@ cfg() {
 	v=$(grep -E "^$1=" .env 2>/dev/null | tail -n 1 | cut -d= -f2-)
 	v=${v%$'\r'}
 	echo "${!1:-${v:-$2}}"
+}
+
+# cfg_app CLEF APPLICATION DÉFAUT : la valeur propre à l'application
+# (CLEF_APPLICATION), sinon la commune (CLEF), sinon le défaut.
+cfg_app() {
+	local propre=${1}_${2^^}
+	[ -n "$(cfg "$propre" "")" ] && { cfg "$propre" ""; return; }
+	cfg "$1" "$3"
 }
 
 json_str() {
@@ -72,6 +95,46 @@ dc() {
 	docker compose "$@"
 }
 
+# conf CLEF EXPRESSION : un réglage de site_config.json ; EXPRESSION est du
+# Python (True, False, une liste, json.loads(…)).
+conf() {
+	dc exec -T backend bench --site "$SITE" execute frappe.installer.update_site_config \
+		--kwargs "{\"key\": \"$1\", \"value\": $2}" >/dev/null
+}
+
+# conf_json CLEF VALEUR : idem, avec une liste ou un objet JSON.
+conf_json() {
+	local litteral
+	litteral=$(json_str "$2")
+	dc exec -T backend bench --site "$SITE" execute json.loads --kwargs "{\"s\": $litteral}" >/dev/null ||
+		die "$1 : liste ou objet JSON attendu"
+	conf "$1" "json.loads($litteral)"
+}
+
+# decoupe_json : une chaîne JSON lue en entrée (une liste), une valeur par
+# ligne en sortie ; rien si elle n'est pas du JSON.
+decoupe_json() {
+	python3 -c '
+import json, sys
+try:
+	print("\n".join(json.load(sys.stdin)))
+except (TypeError, ValueError):
+	pass'
+}
+
+# existe DOCTYPE NOM : le document est-il dans le site ? (vide sinon)
+existe() {
+	dc exec -T backend bench --site "$SITE" execute frappe.db.exists \
+		--kwargs "{\"dt\": \"$1\", \"dn\": \"$2\"}" 2>/dev/null | tail -n 1
+}
+
+# marque_image CHEMIN IMAGE : écrit dans le site la marque de l'image du
+# passage. Les deux valeurs passent par l'environnement du conteneur, jamais
+# par le texte d'une commande.
+marque_image() {
+	dc exec -T -e MARQUE="$1" -e IMAGE="$2" backend sh -c 'printf "%s\n" "$IMAGE" > "$MARQUE"'
+}
+
 # --- paramètres ---------------------------------------------------------------
 
 if [ $# -lt 1 ]; then
@@ -90,6 +153,9 @@ if [[ " ${APPS[*]} " != *" $SSO_APP "* ]]; then
 fi
 [[ "$CLIENT" =~ ^[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$ ]] ||
 	die "nom invalide : lettres, chiffres et tirets, en minuscules"
+# L'application que sert le site : le nom sans son préfixe d'environnement
+# (test-formations → formations).
+APPLICATION=${CLIENT#*-}
 
 DB_ROOT_SECRET=$(cfg DB_PASSWORD "")
 ADMIN_SECRET=$(cfg ADMIN_PASSWORD "")
@@ -99,9 +165,15 @@ HTTP_PORT=$(cfg HTTP_PUBLISH_PORT 8080)
 KEYCLOAK_CLIENT_ID=$(cfg KEYCLOAK_CLIENT_ID "")
 DISABLE_PASSWORD_LOGIN=$(cfg DISABLE_PASSWORD_LOGIN 1)
 SSO_AUTO_REDIRECT=$(cfg SSO_AUTO_REDIRECT 1)
-SSO_ROLE_PROFILES=$(cfg SSO_ROLE_PROFILES "")
+SSO_REDIRECT_ALL=$(cfg SSO_REDIRECT_ALL "$SSO_AUTO_REDIRECT")
+SSO_LOGOUT_END_SESSION=$(cfg SSO_LOGOUT_END_SESSION 1)
+SSO_ROLE_PROFILES=$(cfg_app SSO_ROLE_PROFILES "$APPLICATION" "")
+SSO_REQUIRED_GROUPS=$(cfg_app SSO_REQUIRED_GROUPS "$APPLICATION" "")
+SSO_OPEN_PATHS=$(cfg_app SSO_OPEN_PATHS "$APPLICATION" "[]")
+SSO_ROLE_PROFILES_DEFS=$(cfg SSO_ROLE_PROFILES_DEFS "{}")
+SFU_URL=$(cfg SFU_URL "")
 
-for valeur in CLIENT DB_ROOT_SECRET ADMIN_SECRET SSO_ROLE_PROFILES; do
+for valeur in CLIENT DB_ROOT_SECRET ADMIN_SECRET SSO_ROLE_PROFILES SSO_REQUIRED_GROUPS SSO_OPEN_PATHS SSO_ROLE_PROFILES_DEFS SFU_URL; do
 	check_plain "$valeur" "${!valeur}"
 done
 [ -n "$DB_ROOT_SECRET" ] || die "DB_PASSWORD manquant (.env)"
@@ -110,9 +182,9 @@ done
 [ -n "$(cfg KEYCLOAK_CLIENT_SECRET "")" ] || die "KEYCLOAK_CLIENT_SECRET manquant (.env)"
 [[ "$SITE_SUFFIX" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "SITE_SUFFIX invalide"
 [[ "$SITE_SCHEME" =~ ^https?$ ]] || die "SITE_SCHEME invalide"
-case "$DISABLE_PASSWORD_LOGIN$SSO_AUTO_REDIRECT" in
-	00 | 01 | 10 | 11) ;;
-	*) die "DISABLE_PASSWORD_LOGIN et SSO_AUTO_REDIRECT valent 0 ou 1" ;;
+case "$DISABLE_PASSWORD_LOGIN$SSO_AUTO_REDIRECT$SSO_REDIRECT_ALL$SSO_LOGOUT_END_SESSION" in
+[01][01][01][01]) ;;
+*) die "DISABLE_PASSWORD_LOGIN, SSO_AUTO_REDIRECT, SSO_REDIRECT_ALL et SSO_LOGOUT_END_SESSION valent 0 ou 1" ;;
 esac
 
 SITE="$CLIENT.$SITE_SUFFIX"
@@ -162,13 +234,28 @@ for spec in \
 		die "$variable : l'environnement du conteneur backend diffère de .env. Relancer install.sh"
 done
 
+IMAGE=$(docker inspect -f '{{.Image}}' "$(dc ps -q backend)" 2>/dev/null) ||
+	die "conteneur backend introuvable"
+[ -n "$IMAGE" ] || die "conteneur backend introuvable"
+
 INSTALL_ARGS=()
 for app in "${APPS[@]}"; do
 	INSTALL_ARGS+=(--install-app "$app")
 done
 
 if dc exec -T backend test -d "sites/$SITE"; then
-	echo "==> le site $SITE existe : ses réglages sont remis aux valeurs attendues"
+	if [ "$(dc exec -T backend cat "sites/$SITE/$MARQUE_IMAGE" 2>/dev/null)" = "$IMAGE" ]; then
+		echo "==> le site $SITE existe : image inchangée, ses réglages sont remis aux valeurs attendues"
+	else
+		# Une image nouvelle apporte du code nouveau : les applications de ce
+		# site qui n'y étaient pas s'installent (les autres ne font rien), puis
+		# le site migre — patches, fixtures, schéma.
+		echo "==> le site $SITE existe : image changée, applications installées et migration"
+		for app in "${APPS[@]}"; do
+			dc exec -T backend bench --site "$SITE" install-app "$app" >/dev/null
+		done
+		dc exec -T backend bench --site "$SITE" migrate >/dev/null
+	fi
 else
 	# Les secrets restent des arguments de « bench new-site », comme dans la
 	# documentation amont de frappe_docker.
@@ -181,32 +268,43 @@ else
 		"${INSTALL_ARGS[@]}" \
 		"$SITE"
 fi
+marque_image "sites/$SITE/$MARQUE_IMAGE" "$IMAGE"
 
 # --- 2. réglages du site -----------------------------------------------------
 
-echo "==> réglages du site : adresse publique, planificateur, départ direct"
+echo "==> réglages du site : adresse publique, planificateur, connexion par Keycloak"
 # Frappe fabrique ses URL absolues, dont l'URI de rappel OIDC, à partir de
 # host_name quand il est défini.
-dc exec -T backend bench --site "$SITE" execute frappe.installer.update_site_config \
-	--kwargs '{"key": "host_name", "value": "'"$SITE_URL"'"}' >/dev/null
+conf host_name "\"$SITE_URL\""
 
 # Un site Frappe v16 est livré planificateur désactivé : aucune tâche planifiée
 # ne tournerait.
 dc exec -T backend bench --site "$SITE" execute frappe.db.set_single_value \
 	--kwargs '{"doctype": "System Settings", "fieldname": "enable_scheduler", "value": 1}' >/dev/null
 
-if [ "$SSO_AUTO_REDIRECT" = "0" ]; then
-	dc exec -T backend bench --site "$SITE" execute frappe.installer.update_site_config \
-		--kwargs '{"key": "sso_redirect_paths", "value": []}' >/dev/null
+if [ "$SSO_AUTO_REDIRECT" = 0 ]; then
+	# Sans départ direct : Frappe garde sa page de connexion (bouton Keycloak).
+	conf sso_redirect_paths "[]"
+elif [ "$SSO_REDIRECT_ALL" = 1 ]; then
+	# Tout visiteur demande une page : il part vers Keycloak et y revient après
+	# la connexion ; restent ouverts les chemins techniques (ressources, API,
+	# fichiers, socket) et ceux que le site déclare — le lien d'invité d'une
+	# salle de visio.
+	conf sso_redirect_all True
+	conf_json sso_open_paths "$SSO_OPEN_PATHS"
 fi
-
+# Sans sso_required_groups, ce sont les groupes de la correspondance de rôles
+# qui ouvrent le site ; une liste vide y admettrait tout compte du realm.
+if [ -n "$SSO_REQUIRED_GROUPS" ]; then
+	conf_json sso_required_groups "$SSO_REQUIRED_GROUPS"
+fi
 if [ -n "$SSO_ROLE_PROFILES" ]; then
-	roles_json=$(json_str "$SSO_ROLE_PROFILES")
-	dc exec -T backend bench --site "$SITE" execute json.loads \
-		--kwargs "{\"s\": $roles_json}" >/dev/null ||
-		die "SSO_ROLE_PROFILES : objet JSON attendu"
-	dc exec -T backend bench --site "$SITE" execute frappe.installer.update_site_config \
-		--kwargs "{\"key\": \"sso_role_profiles\", \"value\": json.loads($roles_json)}" >/dev/null
+	conf_json sso_role_profiles "$SSO_ROLE_PROFILES"
+fi
+if [ "$SSO_LOGOUT_END_SESSION" = 1 ]; then
+	conf sso_logout_end_session True
+else
+	conf sso_logout_end_session False
 fi
 
 # --- 3. Social Login Key ----------------------------------------------------
@@ -233,22 +331,58 @@ for item in "${SSO_HOOKS[@]}"; do
 done
 echo "==> $SSO_APP : ${#SSO_HOOKS[@]} hooks présents"
 
-# --- 5. rôle issu du groupe de test -----------------------------------------
-# Uniquement là où lms est installé : le rôle « LMS Student » vient de lui.
-# Ailleurs (chat, visio), Frappe refuse le Role Profile (« Could not find
-# Row #1: Role: LMS Student ») — vu au rodage, sur le site chat.
-if [[ " ${APPS[*]} " == *" lms "* && "$SSO_ROLE_PROFILES" == *"$(json_str "$DEMO_ROLE_PROFILE")"* ]]; then
-	EXISTS=$(dc exec -T backend bench --site "$SITE" execute frappe.db.exists \
-		--kwargs '{"dt": "Role Profile", "dn": "'"$DEMO_ROLE_PROFILE"'"}' | tail -n 1)
-	[ -n "$EXISTS" ] ||
+# --- 5. Role Profile issus des groupes ---------------------------------------
+# Un profil manque : il est créé, avec les rôles que lui donne
+# SSO_ROLE_PROFILES_DEFS (« profil → rôles », objet JSON). Un utilisateur qui a
+# un Role Profile porte ses rôles réunis, et rien d'autre : ses rôles doivent
+# donc être tous là. Un rôle que le site n'a pas arrête — l'application qui le
+# fournit n'y est pas installée.
+if [ -n "$SSO_ROLE_PROFILES" ] && [ "$SSO_ROLE_PROFILES" != "{}" ]; then
+	# Nom de profil ou de rôle : lettres, chiffres, espace, soulignement, tiret.
+	nom_simple='^[A-Za-z0-9][A-Za-z0-9 _-]{0,57}$'
+	profils=$(dc exec -T backend bench --site "$SITE" execute json.dumps --kwargs "{\"obj\": sorted(set(json.loads($(json_str "$SSO_ROLE_PROFILES")).values()))}" 2>/dev/null |
+		tail -n 1 | decoupe_json)
+	while IFS= read -r profil; do
+		[ -n "$profil" ] || continue
+		[[ $profil =~ $nom_simple ]] || die "nom de Role Profile refusé : « $profil »"
+		[ -z "$(existe "Role Profile" "$profil")" ] || continue
+		roles=$(dc exec -T backend bench --site "$SITE" execute json.dumps --kwargs "{\"obj\": json.loads($(json_str "$SSO_ROLE_PROFILES_DEFS")).get($(json_str "$profil"), [])}" 2>/dev/null |
+			tail -n 1 | decoupe_json)
+		[ -n "$roles" ] || die "profil « $profil » : aucun rôle dans SSO_ROLE_PROFILES_DEFS"
+		lignes=""
+		while IFS= read -r role; do
+			[ -n "$role" ] || continue
+			[[ $role =~ $nom_simple ]] || die "nom de rôle refusé : « $role »"
+			[ -n "$(existe "Role" "$role")" ] ||
+				die "rôle « $role » absent du site $SITE (profil « $profil ») : l application qui le fournit n y est pas installée"
+			lignes="${lignes:+$lignes, }{\"role\": \"$role\"}"
+		done <<<"$roles"
 		dc exec -T backend bench --site "$SITE" execute frappe.client.insert \
-			--kwargs '{"doc": {"doctype": "Role Profile", "role_profile": "'"$DEMO_ROLE_PROFILE"'", "roles": [{"role": "LMS Student"}]}}' >/dev/null
+			--kwargs '{"doc": {"doctype": "Role Profile", "role_profile": "'"$profil"'", "roles": ['"$lignes"']}}' >/dev/null
+		echo "    Role Profile « $profil » créé"
+	done <<<"$profils"
 fi
 
-# --- 6. connexions sans Keycloak ----------------------------------------------
+# --- 6. site Suite : le serveur SFU ------------------------------------------
+# stacks/frappe/SUITE-MEET.md : deux clés du site, l'origine publique du SFU
+# (en https, sans chemin) et le secret qui signe les jetons des participants.
+# Le secret va de l'environnement au site sans s'afficher.
+if [[ " ${APPS[*]} " == *" suite "* ]]; then
+	[ -n "$SFU_URL" ] || die "SFU_URL manque (.env) : un site Suite a besoin de son serveur SFU"
+	[ -n "${SFU_SECRET:-}" ] || die "SFU_SECRET manque : lancer d'abord « role.sh sfu », puis « role.sh $FIDFH_ROLE »"
+	dc exec -T -e SFU_SECRET -e SITE="$SITE" -e SFU_URL="$SFU_URL" backend bash -c '
+		bench --site "$SITE" set-config sfu_server_url "$SFU_URL" &&
+		bench --site "$SITE" set-config sfu_secret "$SFU_SECRET" &&
+		bench --site "$SITE" clear-cache' >/dev/null
+	echo "    serveur SFU : $SFU_URL"
+fi
 
-if [ "$DISABLE_PASSWORD_LOGIN" = "1" ]; then
+# --- 7. connexions sans Keycloak ----------------------------------------------
+
+if [ "$DISABLE_PASSWORD_LOGIN" = 1 ]; then
 	[ "$ENABLED" = 1 ] || die "clé Keycloak non vérifiée : connexion par mot de passe laissée active"
+	# Ces trois réglages sont ceux du site, dans sa base (System Settings,
+	# Website Settings).
 	dc exec -T backend bench --site "$SITE" execute frappe.db.set_single_value \
 		--kwargs '{"doctype": "System Settings", "fieldname": "disable_user_pass_login", "value": 1}' >/dev/null
 	# Frappe propose aussi un login par lien envoyé par e-mail.

@@ -5,10 +5,12 @@
 # scripts/role.sh ; répertoire /opt/fidfh/frappe).
 #
 #   1. .env : adresses calculées, secrets propres tirés au hasard, secret du
-#      client SSO apporté par l'hôte (généré par keycloak, ou par vpn) ;
-#   2. image tirée du registre, pile levée ;
-#   3. un site par nom public (create-site.sh), connexion obligatoire par
-#      Keycloak ;
+#      client SSO apporté par l'hôte (généré par keycloak, ou par vpn), secret
+#      du SFU de la visio (généré par sfu) ;
+#   2. image tirée du registre à chaque passage (la CI la reconstruit sous le
+#      même tag), pile levée ;
+#   3. un site par nom public (create-site.sh) : connexion obligatoire par
+#      Keycloak, de toute page ; un site existant migre quand l'image change ;
 #   4. contrôles : chaque site renvoie un visiteur non connecté vers Keycloak.
 #
 # Aucun secret n'est affiché. Idempotent : un site existe n'est pas recréé,
@@ -38,15 +40,23 @@ env_set SITE_SCHEME https
 env_set KEYCLOAK_SIGNUPS Allow
 env_set DISABLE_PASSWORD_LOGIN 1
 env_set SSO_AUTO_REDIRECT 1
-env_set SSO_ROLE_PROFILES '{"lms-student": "FIDFH Student"}'
+# Tout visiteur part vers Keycloak, de toute page, et revient à la page demandée
+# après la connexion ; à sa déconnexion, la session Keycloak se ferme aussi.
+env_set SSO_REDIRECT_ALL 1
+env_set SSO_LOGOUT_END_SESSION 1
+# Les Role Profile que les sites donnent (create-site.sh les crée), et les
+# rôles de chacun : un compte qui en porte un n'a que leurs rôles réunis.
+env_set SSO_ROLE_PROFILES_DEFS '{"FIDFH Student": ["LMS Student"], "FIDFH Member": ["Raven User"], "FIDFH Staff": ["Raven User", "Suite User"]}'
 if [ "$INTERNE" = 1 ]; then
 	# Zone interne : l'inverseur est celui de la VM VPN, l'émetteur le Keycloak
-	# Interne qu'elle porte.
+	# Interne qu'elle porte. Les groupes de son realm qui ouvrent la Suite.
 	env_set UPSTREAM_REAL_IP_ADDRESS "$(fidfh_ip vpn)"
 	env_set PROXY_IP "$(fidfh_ip vpn)"
 	env_set KEYCLOAK_HOST "$(fidfh_fqdn vpn)"
 	env_set KEYCLOAK_BASE_URL "https://$(fidfh_fqdn vpn)/auth/realms/fidfh-interne"
 	env_set KEYCLOAK_CLIENT_ID frappe_interne
+	env_set SSO_ROLE_PROFILES_SUITE '{"formations": "FIDFH Staff", "supervision": "FIDFH Staff"}'
+	env_set SSO_REQUIRED_GROUPS_SUITE '["formations", "supervision"]'
 	secret=${SSO_INTERNE_FRAPPE:-}
 	[ -n "$secret" ] || die "SSO_INTERNE_FRAPPE manque : lancer d'abord « role.sh vpn $FIDFH_ENV », puis « role.sh frappe-int »"
 else
@@ -55,6 +65,20 @@ else
 	env_set KEYCLOAK_HOST "$(fidfh_fqdn id)"
 	env_set KEYCLOAK_BASE_URL "https://$(fidfh_fqdn id)/realms/fidfh-public"
 	env_set KEYCLOAK_CLIENT_ID frappe_public
+	# Zone publique : chaque site exige l'un des deux groupes du realm Public.
+	# Ils donnent leur rôle sur formations (FIDFH Student) et sur chat (FIDFH
+	# Member) ; la visio n'en a pas besoin (Suite donne le sien à tout compte).
+	env_set SSO_ROLE_PROFILES_FORMATIONS '{"lms-student": "FIDFH Student"}'
+	env_set SSO_REQUIRED_GROUPS_FORMATIONS '["lms-student", "formations"]'
+	env_set SSO_ROLE_PROFILES_CHAT '{"lms-student": "FIDFH Member", "formations": "FIDFH Member"}'
+	env_set SSO_REQUIRED_GROUPS_CHAT '["lms-student", "formations"]'
+	env_set SSO_REQUIRED_GROUPS_VISIO '["lms-student", "formations"]'
+	# De la visio, le visiteur n'atteint que le lien d'invité d'une salle
+	# (/meet/<salle>) : il y entre avec son prénom.
+	env_set SSO_OPEN_PATHS_VISIO '["/meet"]'
+	# Le serveur SFU public (VM sfu) : son origine, et le secret qu'il partage
+	# avec le site (SFU_SECRET, apporté par la pile sfu — stacks/frappe/SUITE-MEET.md).
+	env_set SFU_URL "https://$(fidfh_fqdn sfu)"
 	secret=${SSO_PUBLIC_FRAPPE:-}
 	[ -n "$secret" ] || die "SSO_PUBLIC_FRAPPE manque : lancer d'abord « role.sh keycloak $FIDFH_ENV », puis « role.sh frappe »"
 fi
@@ -65,7 +89,10 @@ env_secret ADMIN_PASSWORD
 echo "  .env prêt"
 
 etape "Image et démarrage de la pile"
-docker compose pull --quiet 2>/dev/null || docker compose pull
+# La CI reconstruit l'image sous le même tag : il faut la reprendre à chaque
+# passage. La politique « missing » de la pile (PULL_POLICY) sauterait une
+# image déjà présente (vu au rodage : la nouvelle image n'arrivait jamais).
+docker compose pull --policy always --quiet 2>/dev/null || docker compose pull --policy always
 compose_up
 # La base doit être saine et le configurateur terminé : les sites en dépendent.
 n=0
@@ -78,16 +105,15 @@ wait_healthy 180 >/dev/null || { docker compose ps --all >&2; die "des conteneur
 echo "  pile levée"
 
 etape "Sites (connexion obligatoire par Keycloak)"
-# « nom public|applications installées ». La visio (Frappe Suite, Meet) n'est
-# pas là : suite v0.1.0 demande pnpm (fichier de verrou et espaces de travail
-# « workspace:* »), que bench n'utilise pas — il lance yarn dans chaque
-# application, qui ne trouve pas « @suite/collab-client ». L'image ne peut pas
-# être construite avec ; voir docs/decisions.md. Le nom « suite » porte Raven
-# en interne d'ici là.
+# « nom public|applications installées ». La visio est un site Suite (Meet).
 if [ "$INTERNE" = 1 ]; then
 	SITES=("$(fidfh_fqdn suite)|raven")
 else
-	SITES=("$(fidfh_fqdn formations)|payments lms" "$(fidfh_fqdn chat)|raven")
+	SITES=("$(fidfh_fqdn formations)|payments lms" "$(fidfh_fqdn chat)|raven" "$(fidfh_fqdn visio)|suite")
+fi
+# Un site Suite a besoin du secret que la pile sfu partage avec lui.
+if [[ " ${SITES[*]#*|} " == *" suite "* ]] && [ -z "${SFU_SECRET:-}" ]; then
+	die "SFU_SECRET manque : lancer d'abord « role.sh sfu $FIDFH_ENV », puis « role.sh $FIDFH_ROLE $FIDFH_ENV »"
 fi
 for entree in "${SITES[@]}"; do
 	nom=${entree%%|*}
@@ -104,11 +130,6 @@ until docker compose exec -T backend curl -s --fail -H "Host: ${nom%%|*}" http:/
 	sleep 2
 done
 
-# La liaison d'un site Suite au serveur SFU (stacks/frappe/SUITE-MEET.md)
-# reviendra avec la visio : deux clés du site_config.json, l'origine publique du
-# SFU et le secret qui signe les jetons des participants (SFU_SECRET, apporté
-# par la pile sfu).
-
 etape "Contrôles"
 for entree in "${SITES[@]}"; do
 	nom=${entree%%|*}
@@ -121,6 +142,9 @@ for entree in "${SITES[@]}"; do
 	else
 		ko "$nom : réponse inattendue (code $code, location « $ou »)"
 	fi
+	# Une page profonde aussi : le renvoi est de toute page (fidfh_sso).
+	code=$(curl -s -o /dev/null -m 30 -H "Host: $nom" -H "X-Forwarded-Proto: https" -w '%{http_code}' "http://$FIDFH_IP:8080/app")
+	[ "$code" = 302 ] || ko "$nom : une page profonde répond $code à un visiteur (302 attendu)"
 done
 fidfh_resume
 echo "== Pile Frappe installée : $(for entree in "${SITES[@]}"; do printf '%s ' "${entree%%|*}"; done)"
