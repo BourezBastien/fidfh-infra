@@ -150,9 +150,14 @@ http://{$NETBIRD_DOMAIN}:8080 {
 		}
 		@racine path /auth
 		redir @racine https://{$NETBIRD_DOMAIN}/auth/ 308
-		reverse_proxy /auth/* keycloak:8080 {
-			header_up X-Forwarded-For {client_ip}
-			header_up X-Forwarded-Proto https
+		# En bloc « handle », comme les deux autres : à un même niveau, ces blocs
+		# s'excluent et passent avant un « reverse_proxy » nu, que le bloc
+		# fourre-tout prenait à sa place (404 sur tout /auth/*, vu au rodage).
+		handle /auth/* {
+			reverse_proxy keycloak:8080 {
+				header_up X-Forwarded-For {client_ip}
+				header_up X-Forwarded-Proto https
+			}
 		}
 		handle {
 			respond 404

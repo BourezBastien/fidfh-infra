@@ -78,6 +78,11 @@ code_nom_interne() {
 	curl -s -o /dev/null -m 15 -w '%{http_code}' \
 		--resolve "$1:443:${FIDFH_IP}" "https://$1/" || true
 }
+# code_chemin_interne NOM CHEMIN : comme code_nom_interne, chemin au choix.
+code_chemin_interne() {
+	curl -s -o /dev/null -m 15 -w '%{http_code}' \
+		--resolve "$1:443:${FIDFH_IP}" "https://$1$2" || true
+}
 
 echo "== 1. Conteneurs"
 conteneur() {	# conteneur SERVICE ATTENDU (« running healthy », « running sans », « exited 0 »)
@@ -166,6 +171,18 @@ controle "console d'administration de Keycloak : servie à la VM (401 de Keycloa
 	"$(code_ecouteur "/auth/admin/realms/${REALM}/users/")"
 
 echo "== 4. Noms internes"
+# Keycloak Interne, depuis l'interne : les applications internes l'appellent
+# par le nom public du VPN, résolu vers l'adresse interne de la VM. C'est par
+# là que l'échange du code d'autorisation se fait — un « 404 » sur /auth/* a
+# été vu au rodage (bloc fourre-tout passé avant la règle de proxy).
+controle "Keycloak Interne depuis l'interne : découverte OpenID du realm" "200" \
+	"$(code_chemin_interne "$NETBIRD_DOMAIN" "/auth/realms/${REALM}/.well-known/openid-configuration")"
+controle "Keycloak Interne depuis l'interne : /auth renvoie à /auth/ (308)" "308" \
+	"$(code_chemin_interne "$NETBIRD_DOMAIN" /auth)"
+controle "Keycloak Interne depuis l'interne : rien hors de /auth (404)" "404" \
+	"$(code_chemin_interne "$NETBIRD_DOMAIN" /)"
+controle "console d'administration depuis l'interne : servie à la VM (401 de Keycloak ; 403 = refusée)" "401" \
+	"$(code_chemin_interne "$NETBIRD_DOMAIN" "/auth/admin/realms/${REALM}/users/")"
 # Le joker : négociation TLS validée par le magasin du système, sur l'adresse
 # interne. « 000 » si le port est fermé ou si le certificat ne convient pas. Son
 # émission suit le démarrage de Caddy (défi DNS-01) : on la laisse arriver.

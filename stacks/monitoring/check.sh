@@ -83,8 +83,12 @@ else
 	ko "configuration d'Alertmanager refusée : $(tr '\n' ' ' <<< "$verdict" | cut -c1-200)"
 fi
 for secret in smtp_password discord_webhook; do
-	controle "secret Alertmanager ${secret} (droits, propriétaire : nobody)" "400 65534" \
-		"$(stat -c '%a %u' "secrets/alertmanager/$secret" 2>/dev/null || echo absent)"
+	droits=$(stat -c '%a %u' "secrets/alertmanager/$secret" 2>/dev/null || echo absent)
+	if [ "$droits" = "400 65534" ]; then
+		ok "secret Alertmanager ${secret} : présent, à nobody, en 0400"
+	else
+		ko "secret Alertmanager ${secret} : « ${droits} » (attendu : 400 65534)"
+	fi
 done
 
 # --- 3. Règles d'alerte -----------------------------------------------------------
