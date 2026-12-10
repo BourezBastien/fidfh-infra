@@ -14,7 +14,8 @@ jobs:
 
       - name: shellcheck des scripts
         run: |
-          find scripts stacks images -name '*.sh' -print0 | xargs -0 shellcheck --severity=warning
+          { find scripts stacks images -name '*.sh' -print0; find . -maxdepth 1 -name '*.sh' -print0; } |
+            xargs -0 shellcheck --severity=warning
 
       - name: Fichiers Compose sans clé en double
         run: python3 tests/compose-yaml/controle.py
