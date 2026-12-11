@@ -504,24 +504,28 @@ if mode == "deverrouiller":
 	dernier = 0.0
 	debut = time.monotonic()
 	# delai : secondes depuis la connexion avant d'écrire la phrase. La demande
-	# peut paraître avant (elle est vue, preuve que la VM attend) : elle n'est
-	# servie qu'après le délai. Le socket QEMU ne rejoue rien : un lecteur
-	# branché après la demande ne la voit jamais (vu le 2026-12-11, 300 s de
-	# silence sur une VM qui attendait sa phrase) — d'où le branchement avant
-	# le démarrage, et ce délai pour laisser passer le contrôle « pas revenue
-	# seule » sans rien écrire.
+	# paraît tôt et la console se tait ensuite ; elle est vue (preuve que la VM
+	# attend) mais n'est servie qu'après le délai — le contrôle « pas revenue
+	# seule » de la batterie se joue entre-temps, sans rien d'écrit.
 	delai = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
 	fin = debut + float(sys.argv[3])
+	premiers = None
 	while time.monotonic() < (fin if envoyes == 0 else dernier + 45):
+		# Sans donnée pendant une seconde, on retombe quand même sur la
+		# décision ci-dessous : la console se tait après la demande, et un
+		# « continue » ici n'a jamais laissé passer le délai (vu le
+		# 2026-12-11 : demande vue à la 11e seconde, jamais servie à 110 s).
 		try:
 			morceau = s.recv(65536)
 			if not morceau:
 				break
+			if premiers is None:
+				premiers = round(time.monotonic() - debut, 1)
 			buf += morceau
 			if len(buf) > 200000:
 				buf = buf[-200000:]
 		except socket.timeout:
-			continue
+			pass
 		vus = len(PROMPT.findall(buf.decode("utf-8", "replace")))
 		if vus > envoyes and time.monotonic() >= debut + delai:
 			s.sendall(phrase.encode() + b"\r")
@@ -529,6 +533,7 @@ if mode == "deverrouiller":
 			dernier = time.monotonic()
 			time.sleep(1)
 	s.close()
+	print("LECTEUR premiers-octets=%s octets=%d demandes-vues=%d" % (premiers, len(buf), vus))
 	if envoyes:
 		print("PHRASE_ENVOYEE:%d" % envoyes)
 		sys.exit(0)
