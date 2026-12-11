@@ -62,7 +62,9 @@ export FIDFH_ENV="$ENV"
 
 read -r VMID NAME BRIDGE IP CORES MEM DISK <<< "$(fidfh_params "$ROLE")"
 # Les piles de la VM, dans l'ordre (une pour la plupart des rôles ; deux pour
-# les VM Frappe : la branche stable, puis la visio — stacks/common/lib.sh).
+# la VM Frappe de la DMZ — la branche stable, puis la visio — et trois pour la
+# VM Frappe interne, qui porte de plus le SFU de la visio interne —
+# stacks/common/lib.sh, fidfh_piles).
 PILE_PRINCIPALE=$(fidfh_stack "$ROLE")
 read -r -a PILES <<< "$(fidfh_piles "$ROLE")"
 for pile in "${PILES[@]}"; do

@@ -94,8 +94,9 @@ fidfh_ip() {
 	esac
 }
 
-# Rôle → dossier de la pile (stacks/). L'intranet réutilise la pile Drupal,
-# la Suite interne la pile Frappe.
+# Rôle → dossier de la pile principale (stacks/). L'intranet réutilise la
+# pile Drupal, la VM Frappe interne la pile Frappe ; la visio, elle, a la
+# pile Suite (fidfh_piles donne la liste complète).
 fidfh_stack() {
 	case "$1" in
 	drupal-int) echo "drupal" ;;
@@ -106,11 +107,14 @@ fidfh_stack() {
 
 # Rôle → dossiers des piles (stacks/), dans l'ordre où elles se déploient sur
 # sa VM. L'intranet réutilise la pile Drupal. Les deux VM Frappe portent deux
-# bancs : la pile « frappe » (branche stable) puis la pile « suite » (la visio,
+# bancs : la pile « frappe » (branche stable), puis la pile « suite » (la visio,
 # sur la branche de développement de Frappe : Suite n'y installe pas ailleurs).
+# En zone interne, entre les deux, la pile « sfu » : le SFU de la visio interne
+# tourne sur cette VM et la pile « suite » lit son secret au passage même.
 fidfh_piles() {
 	case "$1" in
-	frappe | frappe-int) echo "frappe suite" ;;
+	frappe) echo "frappe suite" ;;
+	frappe-int) echo "frappe sfu suite" ;;
 	*) fidfh_stack "$1" ;;
 	esac
 }

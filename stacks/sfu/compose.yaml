@@ -1,5 +1,8 @@
-# SFU de la visio Frappe Suite Meet — VM « sfu » (rôle sfu), zone DMZ.
-# Test : 10.30.0.105 — production : 10.30.0.40 (stacks/common/lib.sh).
+# SFU de la visio Frappe Suite Meet — un même service, deux emplacements.
+#   rôle « sfu »        VM à lui, zone DMZ : 10.30.0.105 en test, 10.30.0.40 en
+#                       production (stacks/common/lib.sh).
+#   rôle « frappe-int » VM Frappe interne (10.10.0.202 en test, 10.10.0.20 en
+#                       production) : le SFU de la visio interne (site « suite »).
 #
 # Le SFU (« Selective Forwarding Unit ») officiel de Frappe Suite Meet :
 # l'image ghcr.io/frappe/suite/meet-sfu-server, construite par le dépôt
@@ -8,12 +11,18 @@
 # navigateur un jeton et l'adresse de ce serveur ; le navigateur lui parle
 # ensuite en direct, sans passer par Frappe.
 #
+# Zone DMZ :
 #   signalisation : TCP 3000, en HTTPS (WSS, Socket.IO).
 #       navigateur → https://test-sfu.fidfh.org → Caddy de la DMZ (10.30.0.101)
 #       → FIDFH_IP:3000
 #   média : UDP 40000 à 40003, chiffré de bout en bout (SRTP/DTLS).
 #       navigateur → adresse publique:4000x → traduction de l'hôte Proxmox
 #       → FIDFH_IP:4000x
+#
+# Zone interne : mêmes ports. La signalisation vient de l'inverseur de la VM du
+# VPN (nom « test-sfu-interne.fidfh.org », connu du seul résolveur du VPN), le
+# média des pairs du VPN, qui joignent l'adresse interne de la VM à travers la
+# VM du VPN. WEBRTC_ANNOUNCED_IP vaut alors l'adresse de la VM (install.sh).
 #
 # PORTS À TRANSLATER SUR L'HÔTE PROXMOX vers l'adresse DMZ de cette VM.
 # Même numéro de port des deux côtés : le SFU annonce aux navigateurs
@@ -35,8 +44,10 @@
 #
 # Pare-feu de la VM (scripts/vm-hardening.sh, réglages de lib.sh) : en réseau
 # de l'hôte, tout ceci arrive dans la chaîne « input », pas « forward ».
-#   FIDFH_INPUT_TCP   3000 depuis le proxy de la DMZ ;
-#   FIDFH_INPUT_UDP   40000-40003 depuis tous (fidfh_input_udp).
+#   FIDFH_INPUT_TCP   3000 depuis le proxy de la DMZ (rôle sfu), ou depuis la
+#                     VM du VPN (rôle frappe-int) ;
+#   FIDFH_INPUT_UDP   40000-40003 depuis tous (rôle sfu), ou depuis les pairs
+#                     du VPN et la VM du VPN (rôle frappe-int).
 # check.sh contrôle les deux.
 
 name: fidfh-sfu

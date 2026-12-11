@@ -119,19 +119,30 @@ read -r -a extra <<<"$(env_get KEYCLOAK_ADMIN_CIDRS_EXTRA)" || true
 for adresse in ${extra[@]+"${extra[@]}"}; do adresses_admin+=("$adresse"); done
 env_set KEYCLOAK_ADMIN_CIDRS "${adresses_admin[*]}"
 
-# Noms internes et services en amont.
+# Noms internes et services en amont. Un nom interne résout vers l'adresse
+# interne de cette VM (Corefile) : c'est son Caddy qui termine le TLS du joker
+# et relaie vers la VM de l'application. Un pair du VPN ne parle donc qu'à
+# cette VM — porte unique de la zone interne —, jamais aux VM internes elles-mêmes.
 env_set FIDFH_FQDN_INTRANET "$(fidfh_fqdn intranet)"
-env_set FIDFH_IP_INTRANET "$(fidfh_ip drupal-int)"
 env_set UPSTREAM_INTRANET "$(fidfh_ip drupal-int):8080"
+# Suite (branche de développement de Frappe : port 8090) et le chat interne
+# (Raven, banc stable : 8080), sur la même VM (stacks/suite, stacks/frappe).
 env_set FIDFH_FQDN_SUITE "$(fidfh_fqdn suite)"
-env_set FIDFH_IP_SUITE "$(fidfh_ip frappe-int)"
-env_set UPSTREAM_SUITE "$(fidfh_ip frappe-int):8080"
+env_set UPSTREAM_SUITE "$(fidfh_ip frappe-int):8090"
+env_set FIDFH_FQDN_MESSAGERIE "$(fidfh_fqdn messagerie)"
+env_set UPSTREAM_MESSAGERIE "$(fidfh_ip frappe-int):8080"
+# Signalisation du SFU de la visio interne (WebSocket ; réseau de l'hôte de la
+# VM Frappe interne). Son média (UDP 40000 à 40003) ne passe pas par ici.
+env_set FIDFH_FQDN_SFU_INTERNE "$(fidfh_fqdn sfu-interne)"
+env_set UPSTREAM_SFU_INTERNE "$(fidfh_ip frappe-int):3000"
 env_set FIDFH_FQDN_MONITORING "$(fidfh_fqdn monitoring)"
-env_set FIDFH_IP_MONITORING "$(fidfh_ip monitoring)"
 port_monitoring=$(env_get MONITORING_PORT)
 [ -n "$port_monitoring" ] || port_monitoring=3000
 env_set MONITORING_PORT "$port_monitoring"
 env_set UPSTREAM_MONITORING "$(fidfh_ip monitoring):${port_monitoring}"
+# Les adresses propres à chaque VM, d'un temps où les noms résolvaient vers
+# elles : plus lues nulle part (les noms résolvent vers cette VM).
+sed -i '/^FIDFH_IP_INTRANET=/d; /^FIDFH_IP_SUITE=/d; /^FIDFH_IP_MONITORING=/d' .env
 
 [ -n "$(env_get NETBIRD_STUN)" ] || env_set NETBIRD_STUN "stun:stun.netbird.io:443"
 

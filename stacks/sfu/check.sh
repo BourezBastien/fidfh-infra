@@ -9,14 +9,20 @@
 #   écoutes sur l'adresse de la VM : TCP 3000 (signalisation), UDP 40000 à
 #   40003 (média, un port par worker) ;
 #   HTTP : /health répond 200, /metrics est fermé ;
-#   pare-feu de la VM : TCP 3000 ouvert au proxy de la DMZ, UDP 40000-40003
-#   ouvert à tous ;
+#   pare-feu de la VM : TCP 3000 ouvert à l'inverseur de proxy de la zone (DMZ
+#   ou VPN), UDP 40000-40003 ouvert — à tous en zone DMZ, aux pairs du VPN en
+#   zone interne ;
 #   tampon de réception UDP du noyau (net.core.rmem_max) ;
 #   .env et fichier des secrets partagés : 0600, secret exporté identique.
 #
+# Deux emplacements (rôle « sfu » en DMZ, rôle « frappe-int » en zone interne),
+# lus dans FIDFH_ROLE : seules diffèrent l'adresse annoncée aux navigateurs et
+# les sources attendues au pare-feu.
+#
 # Ce qu'aucun contrôle d'ici ne prouve : la joignabilité du port 3000 depuis
-# le proxy, celle de l'UDP depuis Internet (traduction de l'hôte Proxmox) et
-# la visio elle-même. Ils s'éprouvent depuis le proxy et un navigateur.
+# l'inverseur, celle de l'UDP depuis Internet (traduction de l'hôte Proxmox) ou
+# depuis les pairs du VPN, et la visio elle-même. Ils s'éprouvent depuis
+# l'inverseur et un navigateur.
 #
 # Aucun secret ne s'affiche.
 
@@ -27,13 +33,21 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 . /opt/fidfh/common/lib.sh
 
-etape "Contrôles du SFU de la visio"
+etape "Contrôles du SFU de la visio (rôle ${FIDFH_ROLE:-?})"
 
+if [ "$FIDFH_ROLE" = frappe-int ]; then
+	INTERNE=1
+	inverseur=$(fidfh_ip vpn)
+else
+	INTERNE=0
+	inverseur=$(fidfh_ip proxy)
+fi
 adresse_vm=$(env_get FIDFH_IP)
 [ -n "$adresse_vm" ] || die ".env n'a pas de FIDFH_IP : lancer install.sh d'abord"
+[ "$adresse_vm" = "$(fidfh_ip "$FIDFH_ROLE")" ] ||
+	die "FIDFH_IP vaut ${adresse_vm}, l'adresse du rôle ${FIDFH_ROLE} est $(fidfh_ip "$FIDFH_ROLE") : relancer install.sh"
 annonce=$(env_get WEBRTC_ANNOUNCED_IP)
 secret=$(env_get SFU_SECRET)
-proxy=$(fidfh_ip proxy)
 
 # ecoute tcp|udp PORT : réussit si la VM écoute sur adresse_vm:PORT. Vrai en
 # réseau de l'hôte : les sockets du conteneur sont ceux de la VM.
@@ -135,14 +149,22 @@ else
 	ko "table inet fidfh absente du pare-feu de la VM : le durcissement n'a pas été appliqué (role.sh, étape 2)"
 fi
 if /usr/bin/grep -Eq 'tcp dport 3000 accept' <<< "$regles"; then
-	ok "pare-feu : TCP 3000 ouvert en entrée (signalisation, depuis le proxy)"
+	ok "pare-feu : TCP 3000 ouvert en entrée (signalisation, depuis l'inverseur ${inverseur})"
 else
-	ko "pare-feu : TCP 3000 fermé en entrée, le Caddy de la DMZ ne joint pas le SFU. Ouvrir « 3000@${proxy}/32 » dans fidfh_input_tcp (rôle sfu, stacks/common/lib.sh), puis relancer role.sh sfu"
+	ko "pare-feu : TCP 3000 fermé en entrée, l'inverseur ne joint pas le SFU. Ouvrir « 3000@${inverseur}/32 » dans fidfh_input_tcp (rôle $FIDFH_ROLE, stacks/common/lib.sh), puis relancer role.sh $FIDFH_ROLE"
 fi
 if /usr/bin/grep -Eq 'udp dport 40000-40003 accept' <<< "$regles"; then
-	ok "pare-feu : UDP 40000-40003 ouvert en entrée (média, depuis tous)"
+	if [ "$INTERNE" = 1 ]; then
+		ok "pare-feu : UDP 40000-40003 ouvert en entrée (média, depuis les pairs du VPN et la VM du VPN)"
+	else
+		ok "pare-feu : UDP 40000-40003 ouvert en entrée (média, depuis tous)"
+	fi
 else
-	ko "pare-feu : UDP 40000-40003 fermé en entrée, aucun média n'entrera. Ouvrir « 40000-40003@0.0.0.0/0 » dans fidfh_input_udp (rôle sfu, stacks/common/lib.sh), puis relancer role.sh sfu"
+	if [ "$INTERNE" = 1 ]; then
+		ko "pare-feu : UDP 40000-40003 fermé en entrée, aucun média n'entrera. Ouvrir « 40000-40003@100.64.0.0/10 40000-40003@$(fidfh_ip vpn)/32 » dans fidfh_input_udp (rôle frappe-int, stacks/common/lib.sh), puis relancer role.sh $FIDFH_ROLE"
+	else
+		ko "pare-feu : UDP 40000-40003 fermé en entrée, aucun média n'entrera. Ouvrir « 40000-40003@0.0.0.0/0 » dans fidfh_input_udp (rôle sfu, stacks/common/lib.sh), puis relancer role.sh $FIDFH_ROLE"
+	fi
 fi
 # Chaque écoute UDP du SFU demande un tampon de réception de 8 Mio ; le noyau
 # le plafonne à net.core.rmem_max (README du SFU, « UDP receive buffers »).
@@ -154,10 +176,21 @@ else
 fi
 
 # --- Adresse annoncée et secrets ---------------------------------------------------
-if [ -n "$annonce" ] && [ "$annonce" != "$adresse_vm" ]; then
-	ok "adresse annoncée aux navigateurs : ${annonce} (UDP 40000 à 40003 traduits par l'hôte)"
+if [ "$INTERNE" = 1 ]; then
+	# Zone interne : le SFU annonce l'adresse de la VM ; les pairs du VPN
+	# l'atteignent à travers la VM du VPN. L'adresse publique n'y servirait à
+	# rien, et un navigateur qui la recevrait enverrait son flux à l'hôte.
+	if [ "$annonce" = "$adresse_vm" ]; then
+		ok "adresse annoncée aux navigateurs : ${annonce} (l'adresse interne de la VM, atteignable des pairs du VPN)"
+	else
+		ko "WEBRTC_ANNOUNCED_IP vaut « ${annonce} », l'adresse interne de la VM attendue (${adresse_vm}) : relancer install.sh"
+	fi
 else
-	ko "WEBRTC_ANNOUNCED_IP vide ou égale à l'adresse DMZ (lue : « ${annonce} ») : à corriger dans .env, puis relancer install.sh"
+	if [ -n "$annonce" ] && [ "$annonce" != "$adresse_vm" ]; then
+		ok "adresse annoncée aux navigateurs : ${annonce} (UDP 40000 à 40003 traduits par l'hôte)"
+	else
+		ko "WEBRTC_ANNOUNCED_IP vide ou égale à l'adresse DMZ (lue : « ${annonce} ») : à corriger dans .env, puis relancer install.sh"
+	fi
 fi
 droits=$(stat -c %a .env 2>/dev/null || echo "absent")
 if [ "$droits" = 600 ]; then
@@ -179,5 +212,9 @@ else
 	ko "${exporte} : droits « ${droits} », 600 attendus"
 fi
 
-echo "  hors de portée d'ici : joignabilité de TCP ${adresse_vm}:3000 depuis le proxy (${proxy}) et de l'UDP depuis Internet ; à éprouver depuis un navigateur"
+if [ "$INTERNE" = 1 ]; then
+	echo "  hors de portée d'ici : joignabilité de TCP ${adresse_vm}:3000 depuis l'inverseur du VPN (${inverseur}) et de l'UDP depuis un pair du VPN ; à éprouver depuis un navigateur"
+else
+	echo "  hors de portée d'ici : joignabilité de TCP ${adresse_vm}:3000 depuis le proxy (${inverseur}) et de l'UDP depuis Internet ; à éprouver depuis un navigateur"
+fi
 fidfh_resume

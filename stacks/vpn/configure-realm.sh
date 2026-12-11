@@ -18,7 +18,9 @@
 #
 # Clients du realm (tous en flux standard, le flux direct de mot de passe coupé,
 # et un mapper « groups » qui annonce les groupes dans le claim du même nom) :
-#   frappe_interne   confidentiel, rappel sur https://<suite>/*
+#   frappe_interne   confidentiel, rappel sur https://<suite>/* et
+#                    https://<messagerie>/* (les deux bancs Frappe de la VM
+#                    interne : la Suite et le chat interne)
 #   drupal_intranet  confidentiel, rappel sur https://<intranet>/*
 #   grafana          confidentiel, rappel sur https://<monitoring>/login/generic_oauth
 #   netbird_client   public (navigateur et ligne de commande : PKCE), rappel sur
@@ -33,7 +35,7 @@
 #   KEYCLOAK_ADMIN_PASSWORD   son mot de passe                     obligatoire, secret
 #   KEYCLOAK_REALM            fidfh-interne
 #   FIDFH_ENV                 « test » : crée l'utilisateur « alice »
-#   FIDFH_FQDN_SUITE, FIDFH_FQDN_INTRANET, FIDFH_FQDN_MONITORING, NETBIRD_DOMAIN
+#   FIDFH_FQDN_SUITE, FIDFH_FQDN_MESSAGERIE, FIDFH_FQDN_INTRANET, FIDFH_FQDN_MONITORING, NETBIRD_DOMAIN
 #   SSO_INTERNE_FRAPPE, SSO_INTERNE_DRUPAL, SSO_INTERNE_GRAFANA
 #                             secrets des clients correspondants  obligatoires, secrets
 #   SSO_INTERNE_NETBIRD       secret du client netbird_backend    obligatoire, secret
@@ -58,7 +60,7 @@ die() {
 
 for variable in KEYCLOAK_ADMIN_USERNAME KEYCLOAK_ADMIN_PASSWORD \
 	SSO_INTERNE_FRAPPE SSO_INTERNE_DRUPAL SSO_INTERNE_GRAFANA SSO_INTERNE_NETBIRD \
-	FIDFH_FQDN_SUITE FIDFH_FQDN_INTRANET FIDFH_FQDN_MONITORING NETBIRD_DOMAIN; do
+	FIDFH_FQDN_SUITE FIDFH_FQDN_MESSAGERIE FIDFH_FQDN_INTRANET FIDFH_FQDN_MONITORING NETBIRD_DOMAIN; do
 	[ -n "${!variable:-}" ] || die "$variable absent de l'environnement"
 done
 
@@ -167,9 +169,11 @@ MAPPER_GROUPES='{"claim.name": "groups", "full.path": "false", "userinfo.token.c
 
 NETBIRD_FQDN=$NETBIRD_DOMAIN
 
-# Frappe (Suite) revient sur /api/method/frappe.integrations.oauth2_logins.login_via_keycloak
-# après la connexion : le joker couvre ce rappel.
-regler_client frappe_interne true "$SSO_INTERNE_FRAPPE" "[\"https://$FIDFH_FQDN_SUITE/*\"]"
+# Frappe revient sur /api/method/frappe.integrations.oauth2_logins.login_via_keycloak
+# après la connexion : le joker couvre ce rappel. Même client pour les deux
+# bancs Frappe de la VM interne : la Suite (pile « suite ») et le chat interne
+# (pile « frappe »).
+regler_client frappe_interne true "$SSO_INTERNE_FRAPPE" "[\"https://$FIDFH_FQDN_SUITE/*\",\"https://$FIDFH_FQDN_MESSAGERIE/*\"]"
 ajouter_mapper groups oidc-group-membership-mapper "$MAPPER_GROUPES"
 
 regler_client drupal_intranet true "$SSO_INTERNE_DRUPAL" "[\"https://$FIDFH_FQDN_INTRANET/*\"]"

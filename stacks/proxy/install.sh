@@ -24,6 +24,8 @@ done
 env_set KEYCLOAK_UPSTREAM "$(fidfh_ip keycloak):8080"
 env_set DRUPAL_UPSTREAM "$(fidfh_ip drupal):8080"
 env_set FRAPPE_UPSTREAM "$(fidfh_ip frappe):8080"
+# La visio (Suite) est un second banc sur la même VM : port 8090 (stacks/suite).
+env_set FRAPPE_SUITE_UPSTREAM "$(fidfh_ip frappe):8090"
 env_set SFU_UPSTREAM "$(fidfh_ip sfu):3000"
 env_set VPN_UPSTREAM "$(fidfh_ip vpn-dmz):8080"
 env_set RESEAUX_INTERNES "$(fidfh_ip proxy | cut -d. -f1-3).0/24 $(fidfh_ip monitoring | cut -d. -f1-3).0/24"

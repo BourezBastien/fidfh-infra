@@ -2,6 +2,9 @@
 #
 # Pile Frappe — contrôles, en root DANS la VM (rôles « frappe » et
 # « frappe-int »), sans rien modifier. Sort en erreur si un contrôle échoue.
+#
+# Les sites de la visio (Suite, Meet) sont sur l'autre banc de ces VM : c'est
+# la pile « suite » qui les contrôle (stacks/suite/check.sh).
 
 . /opt/fidfh/common/lib.sh
 
@@ -18,9 +21,9 @@ print(",".join(sorted(c.get("Service", "?") for c in d if c.get("State") != "run
 [ -z "$arretes" ] && ok "conteneurs en cours d exécution" || ko "conteneurs arrêtés : $arretes"
 
 if [ "$FIDFH_ROLE" = frappe-int ]; then
-	SITES=("$(fidfh_fqdn suite)|raven")
+	SITES=("$(fidfh_fqdn messagerie)|raven")
 else
-	SITES=("$(fidfh_fqdn formations)|lms" "$(fidfh_fqdn chat)|raven" "$(fidfh_fqdn visio)|suite")
+	SITES=("$(fidfh_fqdn formations)|lms" "$(fidfh_fqdn chat)|raven")
 fi
 for entree in "${SITES[@]}"; do
 	nom=${entree%%|*}
@@ -44,11 +47,6 @@ for entree in "${SITES[@]}"; do
 	# De toute page (fidfh_sso : sso_redirect_all).
 	code=$(curl -s -o /dev/null -m 30 -H "Host: $nom" -H "X-Forwarded-Proto: https" -w '%{http_code}' "http://$FIDFH_IP:8080/app")
 	[ "$code" = 302 ] && ok "$nom : une page profonde renvoie le visiteur vers Keycloak" || ko "$nom : une page profonde répond $code à un visiteur non connecté (302 attendu)"
-	if [ "$app" = suite ]; then
-		# De la visio, le visiteur n'atteint que le lien d'invité d'une salle.
-		code=$(curl -s -o /dev/null -m 30 -H "Host: $nom" -H "X-Forwarded-Proto: https" -w '%{http_code}' "http://$FIDFH_IP:8080/meet/une-salle")
-		[ "$code" = 200 ] && ok "$nom : lien d invité d une salle servi au visiteur" || ko "$nom : lien d invité d une salle (code $code, 200 attendu)"
-	fi
 	motdepasse=$(docker compose exec -T backend bench --site "$nom" execute frappe.db.get_single_value \
 		--kwargs '{"doctype": "System Settings", "fieldname": "disable_user_pass_login"}' 2>/dev/null | tail -n 1 | tr -d '[:space:]')
 	[ "$motdepasse" = 1 ] && ok "$nom : connexion par mot de passe fermée" || ko "$nom : connexion par mot de passe ouverte"

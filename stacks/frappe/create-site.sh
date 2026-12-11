@@ -20,13 +20,15 @@
 #   7. voies de connexion sans Keycloak fermées (mot de passe, lien e-mail,
 #      inscription locale).
 #
-# Usage, en root DANS la VM (répertoire /opt/fidfh/frappe, par install.sh) :
+# Usage, en root DANS la VM, par le install.sh de chaque pile :
 #   ./create-site.sh <préfixe-du-nom> [application…]
 #   ./create-site.sh test-formations payments lms
+# La pile Suite (stacks/suite) appelle ce même script depuis son propre dossier,
+# avec FIDFH_BENCH_DIR : même code, autre image et autres sites.
 #
 # Les paramètres sont lus dans .env (modèle : .env.example). Ceux de la
 # connexion unique ont une valeur par application — suffixe « _<APPLICATION> »
-# (formations, chat, visio, suite) —, sinon une valeur commune :
+# (formations, chat, messagerie, visio, suite) —, sinon une valeur commune :
 #   SSO_ROLE_PROFILES_<APPLICATION>   sinon SSO_ROLE_PROFILES   (objet JSON)
 #   SSO_REQUIRED_GROUPS_<APPLICATION> (liste JSON)
 #   SSO_OPEN_PATHS_<APPLICATION>      sinon SSO_OPEN_PATHS      (liste JSON)
@@ -367,12 +369,12 @@ if [ -n "$SSO_ROLE_PROFILES" ] && [ "$SSO_ROLE_PROFILES" != "{}" ]; then
 fi
 
 # --- 6. site Suite : le serveur SFU ------------------------------------------
-# stacks/frappe/SUITE-MEET.md : deux clés du site, l'origine publique du SFU
+# stacks/suite/SUITE-MEET.md : deux clés du site, l'origine publique du SFU
 # (en https, sans chemin) et le secret qui signe les jetons des participants.
 # Le secret va de l'environnement au site sans s'afficher.
 if [[ " ${APPS[*]} " == *" suite "* ]]; then
 	[ -n "$SFU_URL" ] || die "SFU_URL manque (.env) : un site Suite a besoin de son serveur SFU"
-	[ -n "${SFU_SECRET:-}" ] || die "SFU_SECRET manque : lancer d'abord « role.sh sfu », puis « role.sh $FIDFH_ROLE »"
+	[ -n "${SFU_SECRET:-}" ] || die "SFU_SECRET manque : lancer d'abord « role.sh sfu », puis le rôle de cette pile"
 	dc exec -T -e SFU_SECRET -e SITE="$SITE" -e SFU_URL="$SFU_URL" backend bash -c '
 		bench --site "$SITE" set-config sfu_server_url "$SFU_URL" &&
 		bench --site "$SITE" set-config sfu_secret "$SFU_SECRET" &&

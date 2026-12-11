@@ -9,15 +9,16 @@
 #      le reste  NetBird : chemins et ports de sa documentation « Advanced:
 #                reverse proxy », pour des services en HTTP sur leur réseau.
 #
-# 2. Les noms internes (intranet, suite, monitoring ; préfixés en test), en TLS
-#    sur le port 443, publié sur l'adresse interne de la VM seule. Un seul
-#    certificat, joker *.fidfh.org : défi DNS-01 de Cloudflare (module de
-#    l'image, jeton CF_API_TOKEN dans l'environnement du conteneur) si le jeton
-#    de la zone est présent, autorité locale de Caddy sinon (même règle que sur
-#    le proxy de la DMZ : conf/tls.caddy, écrit par install.sh). Ces noms n'ont
-#    pas d'enregistrement DNS public, c'est voulu : seuls les pairs NetBird les
-#    résolvent (résolveur de la pile, puis groupe de serveurs de noms NetBird
-#    créé par setup-key.sh).
+# 2. Les noms internes (intranet, suite, messagerie, sfu-interne, monitoring ;
+#    préfixés en test), en TLS sur le port 443, publié sur l'adresse interne de
+#    la VM seule. Un seul certificat, joker *.fidfh.org : défi DNS-01 de
+#    Cloudflare (module de l'image, jeton CF_API_TOKEN dans l'environnement du
+#    conteneur) si le jeton de la zone est présent, autorité locale de Caddy
+#    sinon (même règle que sur le proxy de la DMZ : conf/tls.caddy, écrit par
+#    install.sh). Ces noms n'ont pas d'enregistrement DNS public, c'est voulu :
+#    seuls les pairs NetBird les résolvent (résolveur de la pile, puis groupe de
+#    serveurs de noms NetBird créé par setup-key.sh) — vers l'adresse interne de
+#    cette VM. Un pair ne parle qu'à elle : porte unique de la zone interne.
 #    Keycloak Interne y est joint aussi sous son nom public : les applications
 #    internes l'appellent par « https://test-vpn.fidfh.org/auth », résolu vers
 #    l'adresse interne de cette VM.
@@ -172,12 +173,29 @@ http://{$NETBIRD_DOMAIN}:8080 {
 		}
 	}
 
-	# Suite (Frappe : Suite, Raven interne, VM frappe-int).
+	# Suite (Frappe de développement : Drive, Writer, Sheets, Slides, Meet,
+	# Calendar ; VM frappe-int, port 8090).
 	@suite host {$FIDFH_FQDN_SUITE}
 	handle @suite {
 		reverse_proxy {$UPSTREAM_SUITE} {
 			header_up X-Forwarded-For {client_ip}
 		}
+	}
+
+	# Chat interne (Raven, banc Frappe stable ; VM frappe-int, port 8080).
+	@messagerie host {$FIDFH_FQDN_MESSAGERIE}
+	handle @messagerie {
+		reverse_proxy {$UPSTREAM_MESSAGERIE} {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# Signalisation du SFU de la visio interne (WebSocket vers le serveur SFU, en
+	# réseau de l'hôte de la VM frappe-int). Le média passe en UDP, hors de ce
+	# Caddy. Aucun délai n'est imposé aux connexions établies.
+	@sfu_interne host {$FIDFH_FQDN_SFU_INTERNE}
+	handle @sfu_interne {
+		reverse_proxy {$UPSTREAM_SFU_INTERNE}
 	}
 
 	# Supervision (Grafana, VM monitoring).

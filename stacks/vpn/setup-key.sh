@@ -21,7 +21,8 @@
 #     elle est donc lue ici, jamais affichée. Pour la lire :
 #       /usr/bin/grep '^NETBIRD_SETUP_KEY=' .env
 #   - groupe de serveurs de noms « fidfh-interne » : pour tous les pairs, les
-#     trois noms internes sont envoyés au résolveur de la pile (Corefile).
+#     noms internes sont envoyés au résolveur de la pile (Corefile), qui les
+#     résout vers l'adresse interne de cette VM.
 #
 # Le jeton personnel n'est ni affiché ni écrit. Il voyage jusqu'à l'écouteur de
 # la VM seulement (HTTP sur son adresse DMZ, sans quitter la VM).
@@ -145,20 +146,27 @@ appeler GET "/groups?name=${GROUPE_TOUS}"
 [ "$API_CODE" = "200" ] || die "lecture du groupe « ${GROUPE_TOUS} » : code ${API_CODE}"
 id_tous=$(id_par_nom "$GROUPE_TOUS" <<< "$RETOUR") || die "réponse illisible de l API (groups)"
 [ -n "$id_tous" ] || die "aucun groupe « ${GROUPE_TOUS} » dans le domaine NetBird : indiquer ici le groupe qui rassemble tous les pairs"
-corps=$(printf '{"name":"%s","description":"Noms internes FIDFH : resolveur de la pile vpn","nameservers":[{"ip":"%s","ns_type":"udp","port":53}],"domains":["%s","%s","%s"],"groups":["%s"],"primary":false,"enabled":true,"search_domains_enabled":false}' \
-	"$NOM_GROUPE" "$FIDFH_IP" \
-	"$(env_get FIDFH_FQDN_INTRANET)" "$(env_get FIDFH_FQDN_SUITE)" "$(env_get FIDFH_FQDN_MONITORING)" "$id_tous")
+# Les noms internes, tous résolus par le résolveur de la pile (Corefile) vers
+# l'adresse interne de cette VM.
+noms=()
+for variable in FIDFH_FQDN_INTRANET FIDFH_FQDN_SUITE FIDFH_FQDN_MESSAGERIE FIDFH_FQDN_SFU_INTERNE FIDFH_FQDN_MONITORING; do
+	nom=$(env_get "$variable")
+	[ -n "$nom" ] || die "$variable absent du .env : relancer install.sh"
+	noms+=("\"$nom\"")
+done
+corps=$(printf '{"name":"%s","description":"Noms internes FIDFH : resolveur de la pile vpn","nameservers":[{"ip":"%s","ns_type":"udp","port":53}],"domains":[%s],"groups":["%s"],"primary":false,"enabled":true,"search_domains_enabled":false}' \
+	"$NOM_GROUPE" "$FIDFH_IP" "$(IFS=,; echo "${noms[*]}")" "$id_tous")
 appeler GET /dns/nameservers
 [ "$API_CODE" = "200" ] || die "lecture des groupes de serveurs de noms : code ${API_CODE}"
 identifiant=$(id_par_nom "$NOM_GROUPE" <<< "$RETOUR") || die "réponse illisible de l API (dns/nameservers)"
 if [ -n "$identifiant" ]; then
 	appeler PUT "/dns/nameservers/${identifiant}" "$corps"
 	[ "$API_CODE" = "200" ] || die "mise à jour du groupe : code ${API_CODE} — ${RETOUR}"
-	ok "groupe remis aux valeurs attendues (tous les pairs, trois noms internes)"
+	ok "groupe remis aux valeurs attendues (tous les pairs, ${#noms[@]} noms internes)"
 else
 	appeler POST /dns/nameservers "$corps"
 	[ "$API_CODE" = "200" ] || die "création du groupe : code ${API_CODE} — ${RETOUR}"
-	ok "groupe créé (tous les pairs, trois noms internes)"
+	ok "groupe créé (tous les pairs, ${#noms[@]} noms internes)"
 fi
 unset NETBIRD_PAT
 

@@ -133,6 +133,7 @@ services:
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-fidfh-interne}
       FIDFH_ENV: ${FIDFH_ENV:?FIDFH_ENV absent du .env}
       FIDFH_FQDN_SUITE: ${FIDFH_FQDN_SUITE:?}
+      FIDFH_FQDN_MESSAGERIE: ${FIDFH_FQDN_MESSAGERIE:?}
       FIDFH_FQDN_INTRANET: ${FIDFH_FQDN_INTRANET:?}
       FIDFH_FQDN_MONITORING: ${FIDFH_FQDN_MONITORING:?}
       NETBIRD_DOMAIN: ${NETBIRD_DOMAIN:?}
@@ -248,21 +249,21 @@ services:
   # --- Résolveur des noms internes -------------------------------------------
   dns:
     <<: *durci
-    # CoreDNS répond pour les trois noms internes, qui n'existent nulle part
-    # ailleurs (Corefile). Un groupe de serveurs de noms NetBird y envoie les
-    # requêtes des pairs : setup-key.sh le crée. Port 5353 dans le conteneur,
-    # 53 sur l'adresse interne de la VM : le service n'a pas besoin d'être
-    # root pour lier un port privilégié.
+    # CoreDNS répond pour les cinq noms internes, qui n'existent nulle part
+    # ailleurs (Corefile) — tous par l'adresse interne de cette VM, celle de
+    # son Caddy. Un groupe de serveurs de noms NetBird y envoie les requêtes des
+    # pairs : setup-key.sh le crée. Port 5353 dans le conteneur, 53 sur
+    # l'adresse interne de la VM : le service n'a pas besoin d'être root pour
+    # lier un port privilégié.
     image: coredns/coredns:1.15.0
     restart: unless-stopped
     command: ["-conf", "/etc/coredns/Corefile"]
     environment:
       FIDFH_FQDN_INTRANET: ${FIDFH_FQDN_INTRANET:?}
-      FIDFH_IP_INTRANET: ${FIDFH_IP_INTRANET:?}
       FIDFH_FQDN_SUITE: ${FIDFH_FQDN_SUITE:?}
-      FIDFH_IP_SUITE: ${FIDFH_IP_SUITE:?}
+      FIDFH_FQDN_MESSAGERIE: ${FIDFH_FQDN_MESSAGERIE:?}
+      FIDFH_FQDN_SFU_INTERNE: ${FIDFH_FQDN_SFU_INTERNE:?}
       FIDFH_FQDN_MONITORING: ${FIDFH_FQDN_MONITORING:?}
-      FIDFH_IP_MONITORING: ${FIDFH_IP_MONITORING:?}
     ports:
       - target: 5353
         host_ip: ${FIDFH_IP:?FIDFH_IP absent du .env}
@@ -295,6 +296,10 @@ services:
       UPSTREAM_INTRANET: ${UPSTREAM_INTRANET:?}
       FIDFH_FQDN_SUITE: ${FIDFH_FQDN_SUITE:?}
       UPSTREAM_SUITE: ${UPSTREAM_SUITE:?}
+      FIDFH_FQDN_MESSAGERIE: ${FIDFH_FQDN_MESSAGERIE:?}
+      UPSTREAM_MESSAGERIE: ${UPSTREAM_MESSAGERIE:?}
+      FIDFH_FQDN_SFU_INTERNE: ${FIDFH_FQDN_SFU_INTERNE:?}
+      UPSTREAM_SFU_INTERNE: ${UPSTREAM_SFU_INTERNE:?}
       FIDFH_FQDN_MONITORING: ${FIDFH_FQDN_MONITORING:?}
       UPSTREAM_MONITORING: ${UPSTREAM_MONITORING:?}
     healthcheck:

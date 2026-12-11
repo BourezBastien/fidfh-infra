@@ -26,12 +26,14 @@ FIDFH_IP=$(env_get FIDFH_IP)
 FIDFH_IP_DMZ=$(env_get FIDFH_IP_DMZ)
 DMZ_PROXY_IP=$(env_get DMZ_PROXY_IP)
 REALM=$(env_get KEYCLOAK_REALM)
-FIDFH_FQDN_SUITE=$(env_get FIDFH_FQDN_SUITE)
-FIDFH_FQDN_INTRANET=$(env_get FIDFH_FQDN_INTRANET)
-FIDFH_FQDN_MONITORING=$(env_get FIDFH_FQDN_MONITORING)
-FIDFH_IP_INTRANET=$(env_get FIDFH_IP_INTRANET)
-FIDFH_IP_SUITE=$(env_get FIDFH_IP_SUITE)
-FIDFH_IP_MONITORING=$(env_get FIDFH_IP_MONITORING)
+# Les noms internes, tous résolus par le résolveur de la pile vers l'adresse
+# interne de cette VM (Corefile) et servis par son Caddy (Caddyfile).
+NOMS=()
+for variable in FIDFH_FQDN_INTRANET FIDFH_FQDN_SUITE FIDFH_FQDN_MESSAGERIE FIDFH_FQDN_SFU_INTERNE FIDFH_FQDN_MONITORING; do
+	nom=$(env_get "$variable")
+	[ -n "$nom" ] || die "$variable absent du .env : relancer install.sh"
+	NOMS+=("$nom")
+done
 ECOUTEUR="http://${FIDFH_IP_DMZ}:8080"
 
 # --- outils ------------------------------------------------------------------
@@ -187,11 +189,11 @@ controle "console d'administration depuis l'interne : servie à la VM (401 de Ke
 # interne. « 000 » si le port est fermé ou si le certificat ne convient pas. Son
 # émission suit le démarrage de Caddy (défi DNS-01) : on la laisse arriver.
 delai=0
-until [ "$(code_nom_interne "$FIDFH_FQDN_SUITE")" != "000" ] || [ "$delai" -ge 180 ]; do
+until [ "$(code_nom_interne "${NOMS[0]}")" != "000" ] || [ "$delai" -ge 180 ]; do
 	delai=$((delai + 10))
 	sleep 10
 done
-for nom in "$FIDFH_FQDN_SUITE" "$FIDFH_FQDN_INTRANET" "$FIDFH_FQDN_MONITORING"; do
+for nom in "${NOMS[@]}"; do
 	code=$(code_nom_interne "$nom")
 	if [ "$code" = "000" ]; then
 		ko "joker ${FIDFH_DOMAIN} servi pour ${nom} : pas de réponse TLS valide"
@@ -199,6 +201,20 @@ for nom in "$FIDFH_FQDN_SUITE" "$FIDFH_FQDN_INTRANET" "$FIDFH_FQDN_MONITORING"; 
 		ok "joker ${FIDFH_DOMAIN} servi pour ${nom} (TLS validé, code ${code})"
 	fi
 done
+# La signalisation du SFU de la visio interne : une requête WebSocket complète
+# se joue depuis un navigateur ; d'ici, le service en amont répond sur
+# /health (200). Il est sur une autre machine (pile « sfu » de la VM Frappe
+# interne) : sans réponse, c'est signalé, sans faire échouer (voir
+# avertissement). « 502 » : le SFU n'est pas levé ; « 404 » : la route manque
+# au Caddyfile.
+code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' \
+	--resolve "$(env_get FIDFH_FQDN_SFU_INTERNE):443:${FIDFH_IP}" \
+	"https://$(env_get FIDFH_FQDN_SFU_INTERNE)/health" || true)
+if [ "$code" = 200 ]; then
+	ok "SFU de la visio interne : /health par l'inverseur du VPN (200)"
+else
+	avertissement "SFU de la visio interne : /health répond « $code » par l'inverseur du VPN (502 : pile « sfu » de la VM Frappe interne pas encore levée ; 404 : route absente du Caddyfile)."
+fi
 # Le journal de Caddy : le joker est bien sous sa gestion. « certificate
 # obtained successfully » n'apparaît qu'après un défi public (DNS-01) ; avec
 # l'autorité locale, Caddy dit seulement qu'il gère le domaine (vu au rodage).
@@ -267,16 +283,19 @@ controle_dns() {
 		ko "$1 : attendu « $4 », obtenu « $obtenu »"
 	fi
 }
-controle_dns "résolveur : ${FIDFH_FQDN_INTRANET}" "$FIDFH_IP" "$FIDFH_FQDN_INTRANET" "$FIDFH_IP_INTRANET"
-controle_dns "résolveur : ${FIDFH_FQDN_SUITE}" "$FIDFH_IP" "$FIDFH_FQDN_SUITE" "$FIDFH_IP_SUITE"
-controle_dns "résolveur : ${FIDFH_FQDN_MONITORING}" "$FIDFH_IP" "$FIDFH_FQDN_MONITORING" "$FIDFH_IP_MONITORING"
+for nom in "${NOMS[@]}"; do
+	controle_dns "résolveur : ${nom}" "$FIDFH_IP" "$nom" "$FIDFH_IP"
+done
+# Le nom public du VPN n'est pas un nom interne : un poste doit le résoudre
+# publiquement, avant même que son tunnel existe.
+controle_dns "résolveur : ${NETBIRD_DOMAIN} n'y est pas (nom public)" "$FIDFH_IP" "$NETBIRD_DOMAIN" ""
 
 echo "== 5. Ce qui ne doit pas répondre, et fichiers de secrets"
 controle "pas de TLS sur l'adresse DMZ (443 fermé : ${FIDFH_IP_DMZ})" "000" \
 	"$(curl -s -o /dev/null -m 5 -w '%{http_code}' "https://${FIDFH_IP_DMZ}/" || true)"
 controle "écouteur du nom public absent de l'adresse interne (${FIDFH_IP}:8080)" "000" \
 	"$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://${FIDFH_IP}:8080/" || true)"
-controle_dns "résolveur absent de l'adresse DMZ (${FIDFH_IP_DMZ}:53)" "$FIDFH_IP_DMZ" "$FIDFH_FQDN_SUITE" ""
+controle_dns "résolveur absent de l'adresse DMZ (${FIDFH_IP_DMZ}:53)" "$FIDFH_IP_DMZ" "${NOMS[0]}" ""
 controle ".env : droits" "600" "$(stat -c '%a' .env 2>/dev/null || echo absent)"
 if [ -f /opt/fidfh/.secrets-export.env ]; then
 	controle "secrets exportés : droits" "600" "$(stat -c '%a' /opt/fidfh/.secrets-export.env)"

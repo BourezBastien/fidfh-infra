@@ -81,13 +81,24 @@
 		}
 	}
 
-	# --- Formations, chat, visio : la pile Frappe ------------------------------
+	# --- Formations, chat : la pile Frappe --------------------------------------
 	# Un site Frappe par nom : l'en-tête Host intact sert au nginx Frappe à
 	# choisir le site. Son nginx adopte l'adresse reçue ici.
-	@frappe host {$FQDN_FORMATIONS} {$FQDN_CHAT} {$FQDN_VISIO}
+	@frappe host {$FQDN_FORMATIONS} {$FQDN_CHAT}
 	handle @frappe {
 		respond @hors_cloudflare 403
 		reverse_proxy {$FRAPPE_UPSTREAM} {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	# --- Visio : la pile Suite (même VM, autre banc) -----------------------------
+	# Suite exige la branche de développement de Frappe : banc à part, port 8090
+	# de la même VM (stacks/suite).
+	@suite host {$FQDN_VISIO}
+	handle @suite {
+		respond @hors_cloudflare 403
+		reverse_proxy {$FRAPPE_SUITE_UPSTREAM} {
 			header_up X-Forwarded-For {client_ip}
 		}
 	}
