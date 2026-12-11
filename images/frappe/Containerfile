@@ -356,9 +356,19 @@ RUN cd /home/frappe/frappe-bench && find apps -name __pycache__ -prune -exec rm 
 # DMZ: ressources de Frappe au commit épinglé, puis celles de Suite (huit
 # constructions vite : interface, Writer, Sheets, Slides, Meet), et retrait de
 # son historique Git comme pour les autres applications.
+# DMZ: « bench build --app frappe » lance aussi la construction des interfaces
+# propres de Frappe. Sur la branche de développement, celle de Studio (le
+# constructeur de formulaires) lit le port du service temps réel dans la
+# configuration commune du banc (studio/frontend/src/runtime/socket.js). Elle
+# est vide à l'image — le configurateur l'écrit au premier démarrage — : le
+# port de production (9000, compose.yaml : SOCKETIO_PORT) lui est donné le
+# temps de la construction, puis la configuration redevient vide (vu à la
+# construction : « socketio_port is not exported »).
 RUN cd /home/frappe/frappe-bench \
+  && printf '{"socketio_port": 9000}\n' > sites/common_site_config.json \
   && bench build --app frappe \
   && bench build --app suite \
+  && echo "{}" > sites/common_site_config.json \
   && find apps -mindepth 1 -path "*/.git" | xargs rm -fr \
   && chmod -R g=u /home/frappe/frappe-bench
 
