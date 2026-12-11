@@ -254,10 +254,10 @@ CONF
 		echo 'table inet fidfh_nat {'
 		echo '	chain destinations {'
 		echo '		type nat hook prerouting priority dstnat; policy accept;'
-		for ligne in $NAT; do
-			read -r reseau adresse proto ports <<<"$ligne"
+		while read -r reseau adresse proto ports; do
+			[ -n "$reseau" ] || continue
 			echo "		ip saddr $reseau ip daddr $IP_PUBLIQUE $proto dport $ports dnat to ${adresse}:${ports}"
-		done
+		done <<<"$NAT"
 		echo '	}'
 		echo '}'
 	fi
