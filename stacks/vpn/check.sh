@@ -329,6 +329,42 @@ print(" ".join([
 	# l'appelait en clair au port 443 du proxy (vu au rodage).
 	controle "service de gestion : le signal annoncé en https (management.json)" "https" \
 		"$(sed -n 's/^[[:space:]]*"Proto":[[:space:]]*"\(https\{0,1\}\)".*/\1/p' management.json | tail -n 1)"
+	# L'adresse réelle d'un appareil arrive par X-Forwarded-For : le service de
+	# gestion ne la croit que venant de son écouteur. Liste vide, il la croit
+	# venant de tous (avertissement NetBird à chaque démarrage). Seule cette clé
+	# du fichier est lue : le reste sont des secrets.
+	caddy_ip=$(env_get FIDFH_CADDY_IP)
+	controle "service de gestion : X-Forwarded-For cru de l'écouteur seul (management.json)" "\"${caddy_ip}/32\"" \
+		"$(sed -n 's/^[[:space:]]*"TrustedPeers":[[:space:]]*\[\("[^"]*"\).*/\1/p' management.json | head -n 1)"
+	# Caddy, configuration en service : la directive timeouts (lecture en pause
+	# une journée) précède chaque inverseur en h2c — le gRPC de NetBird. Sans
+	# elle, Caddy ≥ 2.11 coupe un corps de requête muet depuis une minute : chaque
+	# flux tombait à 60,0 s (vu au rodage). Les routes se suivent dans l'ordre du
+	# Caddyfile ; un délai lu dans une route, ou dans une route qui l'entoure,
+	# vaut pour celles qui suivent.
+	flux_gRPC=$(docker compose exec -T caddy cat /config/caddy/autosave.json </dev/null | python3 -c '
+import json, sys
+
+vus = []
+def parcourir(routes, delai):
+    for r in routes or []:
+        for h in r.get("handle") or []:
+            if h.get("handler") == "timeouts":
+                delai = max(delai, h.get("read_timeout") or 0)
+            if h.get("handler") == "reverse_proxy" and "h2c" in ((h.get("transport") or {}).get("versions") or []):
+                vus.append(delai > 0)
+            if h.get("handler") == "subroute":
+                parcourir(h.get("routes"), delai)
+try:
+    d = json.load(sys.stdin)
+    for s in d["apps"]["http"]["servers"].values():
+        parcourir(s.get("routes"), 0)
+except ValueError:
+    print("illisible")
+else:
+    print("oui" if vus and all(vus) else "non")
+' 2>/dev/null || echo "sans-réponse")
+	controle "flux gRPC : délai de lecture posé avant chaque inverseur en h2c (Caddy en service)" "oui" "$flux_gRPC"
 	# Le tunnel existe dans la VM (réseau de l'hôte) : le pair a son adresse.
 	tunnel=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{print $4}' | head -n 1)
 	if [[ $tunnel =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]; then

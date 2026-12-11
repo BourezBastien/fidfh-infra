@@ -237,7 +237,8 @@ rendre management.json.tmpl management.json \
 	KC_TOKEN_ENDPOINT "${KC_ISSUER}/protocol/openid-connect/token" \
 	KC_AUTH_ENDPOINT "${KC_ISSUER}/protocol/openid-connect/auth" \
 	KC_ADMIN_REALM "https://${NETBIRD_DOMAIN}/auth/admin/realms/${REALM}" \
-	SSO_INTERNE_NETBIRD "$(env_get SSO_INTERNE_NETBIRD)"
+	SSO_INTERNE_NETBIRD "$(env_get SSO_INTERNE_NETBIRD)" \
+	CADDY_IP "$(env_get FIDFH_CADDY_IP)"
 if command -v python3 >/dev/null; then
 	python3 -c 'import json, sys; json.load(open(sys.argv[1]))' management.json ||
 		die "management.json n'est pas du JSON valide"
@@ -249,6 +250,13 @@ grep -q '"Proto": "https"' management.json ||
 	die "management.json : le service de signal n est pas annoncé en https (management.json.tmpl)"
 grep -q '"DisableDefaultPolicy": true' management.json ||
 	die "management.json : la politique par défaut n est pas désactivée (management.json.tmpl)"
+# L'adresse réelle d'un appareil arrive par l'en-tête X-Forwarded-For, que le
+# service de gestion ne croit que venant de son écouteur (l'adresse fixe de son
+# Caddy, compose.yaml). Listes vides : il le croit venant de n'importe qui et
+# le dit en avertissement à chaque démarrage (documentation NetBird,
+# « Upgrade » : « Set reverseProxy.trustedPeers »).
+grep -q "\"TrustedPeers\": \[\"$(env_get FIDFH_CADDY_IP)/32\"\]" management.json ||
+	die "management.json : le service de gestion croirait X-Forwarded-For venant de tous (management.json.tmpl)"
 
 etape "Conteneurs"
 compose_up
@@ -260,23 +268,28 @@ relancer_si_change vpn "$(empreinte_fichiers Caddyfile Corefile management.json)
 
 etape "Réglage du realm et des clients (keycloak-config)"
 # Un seul passage : le conteneur s'arrête normalement. Son code de sortie dit
-# si le réglage a réussi. Son journal ne contient aucun secret.
-n=0
-while :; do
-	etat=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' \
-		fidfh-vpn-keycloak-config-1 2>/dev/null || echo "absent")
-	case "$etat" in exited*) break ;; esac
-	n=$((n + 1))
-	if [ "$n" -ge 60 ]; then
-		docker compose ps --all >&2
-		die "keycloak-config ne s'est pas terminé après 300 s"
+# si le réglage a réussi. Son journal ne contient aucun secret. Un « up » de la
+# pile entière le relance : il est attendu après chacun (vu au rodage :
+# relancé par la clé du routeur, trouvé en marche au contrôle de la pile).
+attendre_realm() {
+	local n=0 etat
+	while :; do
+		etat=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' \
+			fidfh-vpn-keycloak-config-1 2>/dev/null || echo "absent")
+		case "$etat" in exited*) break ;; esac
+		n=$((n + 1))
+		if [ "$n" -ge 60 ]; then
+			docker compose ps --all >&2
+			die "keycloak-config ne s'est pas terminé après 300 s"
+		fi
+		sleep 5
+	done
+	if [ "${etat#exited }" != "0" ]; then
+		docker compose logs --tail 60 keycloak-config >&2 || true
+		die "keycloak-config a échoué (code ${etat#exited })"
 	fi
-	sleep 5
-done
-if [ "${etat#exited }" != "0" ]; then
-	docker compose logs --tail 60 keycloak-config >&2 || true
-	die "keycloak-config a échoué (code ${etat#exited })"
-fi
+}
+attendre_realm
 ok "realm $REALM, clients, groupes : réglés (docker compose logs keycloak-config)"
 
 wait_healthy 300 || die "conteneurs non prêts"
@@ -340,6 +353,9 @@ if [ -n "$(env_get NETBIRD_ROUTEUR_KEY)" ]; then
 else
 	echo "  pair de routage sans clé de mise en route : il attend (setup-key.sh)"
 fi
+# Le réglage du realm a été relancé si la pile entière a été remise en service
+# depuis : il est attendu de nouveau, sorti avec succès.
+attendre_realm
 
 etape "Contrôles"
 # Attendre que chaque service réponde derrière le Caddy, puis comparer le code.

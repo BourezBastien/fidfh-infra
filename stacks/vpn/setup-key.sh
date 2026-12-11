@@ -144,10 +144,12 @@ cle_mise_en_route() {
 etape "Clés de mise en route « ${NOM_CLE_ROUTEUR} » et « ${NOM_CLE} »"
 cle_mise_en_route "$NOM_CLE_ROUTEUR" NETBIRD_ROUTEUR_KEY 31536000 oui "$id_routeurs"
 cle_mise_en_route "$NOM_CLE" NETBIRD_SETUP_KEY 2592000 non
-# Le conteneur « routeur » reçoit sa clé par son environnement : la pile est
-# remise en service dès qu'elle est en place (install.sh le fait aussi).
-compose_up >/dev/null
-ok "pile relancée : le routeur a sa clé (docker compose logs routeur)"
+# Le conteneur « routeur » reçoit sa clé par son environnement : lui seul est
+# remis en service ici. Un « up » de la pile entière relancerait le service à
+# un passage qui règle le realm, et le contrôle de la pile le trouverait en
+# marche (vu au rodage).
+docker compose up -d routeur >/dev/null
+ok "routeur remis en service avec sa clé (docker compose logs routeur)"
 
 # --- Résolution des noms internes ------------------------------------------------
 etape "Résolution des noms internes (groupe de serveurs de noms « ${NOM_GROUPE} »)"

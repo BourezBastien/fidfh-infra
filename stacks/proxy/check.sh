@@ -24,6 +24,36 @@ print(",".join(sorted(c.get("Service", "?") for c in d if c.get("State") != "run
 [ -z "$etat" ] && ok "conteneur sain" || ko "conteneur non sain : $etat"
 docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1 &&
 	ok "Caddyfile valide" || ko "Caddyfile refusé"
+# Caddy, configuration en service : la directive timeouts (lecture en pause une
+# journée) précède chaque inverseur en h2c — le gRPC de NetBird. Sans elle,
+# Caddy ≥ 2.11 coupe un corps de requête muet depuis une minute : chaque flux
+# tombait à 60,0 s (vu au rodage). Les routes se suivent dans l'ordre du
+# Caddyfile ; un délai lu dans une route, ou dans une route qui l'entoure, vaut
+# pour celles qui suivent.
+flux_gRPC=$(docker compose exec -T caddy cat /config/caddy/autosave.json </dev/null | python3 -c '
+import json, sys
+
+vus = []
+def parcourir(routes, delai):
+    for r in routes or []:
+        for h in r.get("handle") or []:
+            if h.get("handler") == "timeouts":
+                delai = max(delai, h.get("read_timeout") or 0)
+            if h.get("handler") == "reverse_proxy" and "h2c" in ((h.get("transport") or {}).get("versions") or []):
+                vus.append(delai > 0)
+            if h.get("handler") == "subroute":
+                parcourir(h.get("routes"), delai)
+try:
+    d = json.load(sys.stdin)
+    for s in d["apps"]["http"]["servers"].values():
+        parcourir(s.get("routes"), 0)
+except ValueError:
+    print("illisible")
+else:
+    print("oui" if vus and all(vus) else "non")
+' 2>/dev/null || echo "sans-réponse")
+[ "$flux_gRPC" = oui ] && ok "flux gRPC : délai de lecture posé avant chaque inverseur en h2c (Caddy en service)" ||
+	ko "flux gRPC : un inverseur en h2c n est pas précédé de la directive timeouts ($flux_gRPC)"
 ss -ltn | /usr/bin/grep -q ':443 ' && ok "écoute 443" || ko "rien n écoute sur 443"
 ss -ltn | /usr/bin/grep -q ':80 ' && ok "écoute 80" || ko "rien n écoute sur 80"
 # Sans jeton Cloudflare, l'environnement de test sert les noms proxifiés en

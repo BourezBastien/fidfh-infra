@@ -82,9 +82,22 @@ http://{$NETBIRD_DOMAIN}:8080 {
 
 	# NetBird. Chemins et ports de la documentation NetBird « Advanced: reverse
 	# proxy », pour des services en HTTP sur leur réseau. Le gRPC part en h2c
-	# vers un service qui parle HTTP/2 sans TLS. Les connexions gRPC et
-	# WebSocket sont longues : Caddy ne leur impose pas de délai (une réponse
-	# sans longueur connue est envoyée au fur et à mesure).
+	# vers un service qui parle HTTP/2 sans TLS. Une réponse sans longueur
+	# connue est envoyée au fur et à mesure : aucun délai sur le flux lui-même.
+	#
+	# Flux gRPC : une pause d'un jour, pas d'une minute. Depuis sa version 2.11,
+	# Caddy coupe toute lecture du corps de requête qui marque une pause d'une
+	# minute (garde-fou contre les requêtes au compte-gouttes : servers >
+	# timeouts > read_body_idle, 1m par défaut). Or les flux de NetBird (gestion,
+	# signal) restent ouverts tant que l'appareil l'est, sans qu'un octet ne
+	# traverse toujours le corps de la requête : chacun tombait au bout de 60,0 s
+	# (vu au rodage, et signalement NetBird n° 5184). La directive timeouts, sur
+	# les seules requêtes gRPC, remplace ce délai pour la route ; les autres
+	# chemins gardent le réglage par défaut.
+	@grpc header Content-Type application/grpc*
+	timeouts @grpc {
+		read_timeout 24h
+	}
 	reverse_proxy /relay* relay:80 {
 		header_up X-Forwarded-For {client_ip}
 		header_up X-Forwarded-Proto https
