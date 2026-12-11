@@ -222,6 +222,7 @@ id_interne=$ID
 reseau "$NOM_RESEAU_HOTE" "Hôte Proxmox FIDFH : SSH et console, par le VPN"
 id_hote=$ID
 ressource "$id_interne" porte "Cette VM : HTTPS et DNS des noms internes" "${FIDFH_IP}/32"
+id_porte=$ID
 ressource "$id_interne" sfu-interne "SFU de la visio interne : média UDP 40000 à 40003" "$(fidfh_ip frappe-int)/32"
 id_sfu=$ID
 ressource "$id_hote" hote "Hôte Proxmox : SSH (22), console (8006) et proxy SPICE (3128)" "${FIDFH_IP%.*}.1/32"
@@ -271,11 +272,15 @@ print(json.dumps({"name": os.environ["NOM"], "description": os.environ["DESCRIPT
 	fi
 }
 
-etape "Politiques : des pairs vers le routeur, le SFU interne et l hôte"
+etape "Politiques : des pairs vers la porte, le SFU interne et l hôte"
 tous="[$(printf '"%s"' "$id_tous")]"
-routeurs="[$(printf '"%s"' "$id_routeurs")]"
-politique postes-vers-routeurs "Pairs du VPN vers le pair de routage : HTTPS et DNS des noms internes" \
-	"[$(regle porte-tcp "HTTPS et DNS (TCP) des noms internes, servis par le routeur" tcp '"ports":["443","53"]' "$tous" destinations "$routeurs"),$(regle porte-udp "DNS (UDP) des noms internes, servis par le routeur" udp '"ports":["53"]' "$tous" destinations "$routeurs")]"
+# Une ressource n'est distribuée à un appareil que si une politique la vise
+# nommément, comme ressource. Une règle vers le groupe des pairs de routage
+# laisse passer le trafic jusqu'à leur adresse NetBird, mais n'envoie pas la
+# route de la porte : elle seule manquait à l'appareil de test (vu au rodage ;
+# shared/management/networkmap/networkmapcompute.go, v0.85.0).
+politique postes-vers-routeurs "Pairs du VPN vers la porte de la zone interne : HTTPS et DNS des noms internes" \
+	"[$(regle porte-tcp "HTTPS et DNS (TCP) des noms internes, servis par la porte (la VM du VPN)" tcp '"ports":["443","53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}"),$(regle porte-udp "DNS (UDP) des noms internes, servi par la porte" udp '"ports":["53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}")]"
 politique postes-vers-sfu-interne "Pairs du VPN vers le média UDP du SFU de la visio interne" \
 	"[$(regle sfu-interne "Média UDP du SFU de la visio interne (VM frappe-int)" udp '"port_ranges":[{"start":40000,"end":40003}]' "$tous" destinationResource "{\"id\":\"${id_sfu}\",\"type\":\"host\"}")]"
 politique postes-vers-hote "Pairs du VPN vers l hôte Proxmox : SSH, console et proxy SPICE" \

@@ -19,7 +19,8 @@
 #   FIDFH_INPUT_UDP      idem en UDP (ex. le SFU de la visio, ouvert à tous)
 #   FIDFH_DOCKER_SOURCES ports publiés par Docker et leurs seules sources.
 #                        Vide : aucun port publié n'est joignable de l'extérieur.
-#                        « * » : tous publics, par conception (proxy, SFU, VPN).
+#                        « * » : tous publics, par conception (le proxy de la
+#                        DMZ : 80 et 443).
 #   FIDFH_VPN_ROUTEUR    « 1 » sur la VM du VPN : le pair de routage NetBird y
 #                        vit (réseau de l'hôte) ; son pare-feu y admet le tunnel.
 #   FIDFH_ROUTE_VPN      « plage via adresse » : route de retour vers les pairs

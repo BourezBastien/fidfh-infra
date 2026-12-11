@@ -199,7 +199,7 @@ fidfh_route_vpn() {
 
 # Ports publiés par Docker réservés à des sources (« port@source ») : sans
 # entrée pour un port, il n'est joignable de l'extérieur ; « * » : tous publics,
-# par conception (proxy : 80/443 ; VPN : ses protocoles authentifiés).
+# par conception (le proxy de la DMZ : 80 et 443).
 # cadvisor (8081) est ajouté par role.sh pour tous les rôles restreints.
 fidfh_docker_sources() {
 	case "$1" in
@@ -208,7 +208,15 @@ fidfh_docker_sources() {
 	frappe) echo "8080@$(fidfh_ip proxy)/32 8090@$(fidfh_ip proxy)/32" ;;
 	drupal) echo "8080@$(fidfh_ip proxy)/32" ;;
 	sfu) echo "" ;;
-	vpn) echo "*" ;;
+	# Le VPN. L'écouteur du nom public (8080, sur l'adresse DMZ) : du proxy de la
+	# DMZ seul — un voisin de la DMZ ne le joint pas hors de lui (vu au rodage :
+	# l'appareil de test l'atteignait). Les noms internes (443, sur l'adresse
+	# interne) : des VM de la zone interne, dont les applications s'authentifient
+	# chez Keycloak Interne, et des pairs du VPN : c'est la porte, où ils
+	# arrivent avec leur adresse NetBird (sans traduction). Le résolveur (53) :
+	# des pairs seuls. Ce que le tunnel apporte, les politiques NetBird le
+	# décident (chaîne « publies » du durcissement).
+	vpn) echo "8080@$(fidfh_ip proxy)/32 443@$(fidfh_ip frappe-int)/32 443@$(fidfh_ip drupal-int)/32 443@$(fidfh_ip monitoring)/32 443@100.64.0.0/10 53@100.64.0.0/10" ;;
 	frappe-int) echo "8080@$(fidfh_ip vpn)/32 8090@$(fidfh_ip vpn)/32" ;;
 	drupal-int) echo "8080@$(fidfh_ip vpn)/32" ;;
 	monitoring) echo "3000@$(fidfh_ip vpn)/32 9090@$(fidfh_ip vpn)/32 9093@$(fidfh_ip vpn)/32" ;;

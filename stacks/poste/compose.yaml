@@ -24,9 +24,11 @@
 #
 # Les noms : le nom public du VPN mène au proxy de la DMZ (conf/hosts, écrit
 # par install.sh). Les noms internes sont résolus par le résolveur local de
-# NetBird (127.0.0.1:53), qui les envoie au résolveur de la pile « vpn » à
-# travers le tunnel. Le /etc/resolv.conf du conteneur est le sien — la VM garde
-# le sien — et NetBird l'écrit : il n'est pas monté.
+# NetBird, qui les envoie au résolveur de la pile « vpn » à travers le tunnel.
+# Vu sur la VM de test : ce résolveur écoute sur l'adresse du tunnel
+# (<adresse wt0>:53), et NetBird écrit le /etc/resolv.conf de son conteneur —
+# celui de la VM reste le sien. Sur un appareil réel, le client installé règle
+# le résolveur du système (documentation NetBird, « DNS », par plateforme).
 #
 # Ce que cette pile ne règle pas : les réseaux et les politiques NetBird
 # viennent de la pile « vpn » (setup-key.sh) ; la clé de mise en route des

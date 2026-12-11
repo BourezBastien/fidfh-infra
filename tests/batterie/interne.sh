@@ -5,18 +5,332 @@
 # fonctions d'accès et les quatre façons de noter un test.
 
 # === Interne et VPN ===============================================================
-# POSTE : adresse de la VM « poste », inscrite au VPN de test. Absente en
-# production, où ce sont les appareils de l'utilisateur qui sont inscrits.
-POSTE=10.30.0.199
+# Les tests I se jouent depuis la VM « poste » de test (rôle « poste », en test
+# seulement) : un appareil inscrit au VPN de test, posé dans la DMZ, hors de la
+# zone interne. Le client NetBird y tourne en réseau de l'hôte : le tunnel (wt0)
+# est celui de la VM, et les essais partent de la VM elle-même. En production,
+# ce sont les appareils de l'utilisateur qui sont inscrits : ces tests y sont
+# « absents ».
 
-# poste_present : la VM « poste » de test répond-elle par le VPN ?
-poste_present() { [ "$FIDFH_ENV" = test ] && joignable "$POSTE"; }
+# poste_ip : adresse de la VM « poste ». Le rôle n'existe qu'en test, et
+# « fidfh_params » s'arrête sur un rôle inconnu : d'où le sous-shell.
+poste_ip() { (fidfh_params poste | awk '{print $4}') 2>/dev/null; }
+# poste_present : la VM « poste » de test répond-elle par SSH ?
+poste_present() { [ "$FIDFH_ENV" = test ] && [ -n "$(poste_ip)" ] && joignable "$(poste_ip)"; }
 
-t_I1() { poste_present && echec I1 "poste de test présent : tunnel monté à écrire" || absent I1 "aucun appareil inscrit au VPN de test (route NetBird et poste de test à déployer)"; }
-t_I2() { poste_present && echec I2 "poste de test présent : interne sous VPN seul à écrire" || absent I2 "aucun appareil inscrit au VPN de test (route NetBird et poste de test à déployer)"; }
-t_I3() { poste_present && echec I3 "poste de test présent : administration par le VPN à écrire" || absent I3 "aucun appareil inscrit au VPN de test (route NetBird et poste de test à déployer)"; }
-t_I4() { poste_present && echec I4 "poste de test présent : révocation à écrire" || absent I4 "aucun appareil inscrit au VPN de test (route NetBird et poste de test à déployer)"; }
-t_I5() { poste_present && echec I5 "poste de test présent : noms internes résolus par le seul DNS NetBird à écrire" || absent I5 "aucun appareil inscrit au VPN de test (route NetBird et poste de test à déployer)"; }
+# poste_etat : ce que dit le client NetBird de la VM « poste » — son conteneur,
+# ses services de gestion et de signal (connecte ou coupe), l'adresse du tunnel.
+poste_etat() {
+	dans_vm "$(poste_ip)" 2>/dev/null <<'ETAT' || echo "injoignable"
+cd /opt/fidfh/poste || exit 1
+conteneur=$(docker inspect -f '{{.State.Status}}' fidfh-poste-client-1 2>/dev/null || echo absent)
+services=$(docker compose exec -T client netbird status --json </dev/null 2>/dev/null | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    print("illisible illisible"); sys.exit()
+print(" ".join([
+    "connecte" if d.get("management", {}).get("connected") is True else "coupe",
+    "connecte" if d.get("signal", {}).get("connected") is True else "coupe",
+]))
+' 2>/dev/null || echo "sans-reponse sans-reponse")
+tunnel=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{print $4}' | head -n 1)
+echo "conteneur=${conteneur} gestion=${services% *} signal=${services#* } tunnel=${tunnel:-aucun}"
+ETAT
+}
+# poste_connecte : l'appareil est-il inscrit et son tunnel monté ?
+poste_connecte() { [[ "$(poste_etat)" == "conteneur=running gestion=connecte signal=connecte tunnel=100."* ]]; }
+# poste_coupe : le tunnel est-il absent (client arrêté ou appareil révoqué) ?
+poste_coupe() { ! poste_etat | grep -q 'tunnel=100\.'; }
+# poste_client stop|start : arrête ou remet en service le client NetBird de la VM
+# « poste » — pour les essais, un appareil qui coupe puis rouvre son VPN.
+poste_client() { texte_vm "$(poste_ip)" "cd /opt/fidfh/poste && docker compose $1 client >/dev/null 2>&1" >/dev/null; }
+# attendre_que CONDITION DÉLAI : CONDITION (une fonction, sans argument) devient-elle
+# vraie dans le délai (secondes) ?
+attendre_que() {
+	local n=0
+	until "$1"; do
+		n=$((n + 1))
+		[ "$n" -lt $(($2 / 5)) ] || return 1
+		sleep 5
+	done
+}
+
+# meme_cibles LISTE LISTE : deux listes de cibles (« hôte:port ») sont-elles les
+# mêmes ? (sonde rend ses trouvailles dans l'ordre où elles arrivent, et « aucun »
+# pour une liste vide.)
+meme_cibles() {
+	local a=${1#aucun} b=${2#aucun}
+	[ "$(tr ' ' '\n' <<<"$a" | sed '/^$/d' | sort)" = "$(tr ' ' '\n' <<<"$b" | sed '/^$/d' | sort)" ]
+}
+
+# cibles_interne : tout ce qu'un appareil peut tenter dans la zone interne et sur
+# l'hôte — SSH, ports applicatifs, exporteurs, supervision, la porte de la VM du
+# VPN sur ses deux adresses, SSH, console, proxy SPICE et Tang de l'hôte.
+cibles_interne() {
+	local v f d m h
+	v=$(fidfh_ip vpn) f=$(fidfh_ip frappe-int) d=$(fidfh_ip drupal-int) m=$(fidfh_ip monitoring)
+	h=$(fidfh_ip vpn | sed 's/\.[0-9]*$//').1
+	printf '%s:22 %s:443 %s:53 %s:8080 %s:9100 %s:8080 ' "$v" "$v" "$v" "$v" "$v" "$(fidfh_ip vpn-dmz)"
+	printf '%s:22 %s:8080 %s:8090 %s:3000 %s:9100 ' "$f" "$f" "$f" "$f" "$f"
+	printf '%s:22 %s:8080 %s:9100 ' "$d" "$d" "$d"
+	printf '%s:22 %s:3000 %s:9090 %s:9093 %s:9100 ' "$m" "$m" "$m" "$m" "$m"
+	printf '%s:22 %s:8006 %s:3128 %s:80' "$h" "$h" "$h" "$h"
+}
+# cibles_ouvertes_par_vpn : ce qu'un appareil inscrit atteint, et rien d'autre
+# (politiques de setup-key.sh, pile « vpn »).
+cibles_ouvertes_par_vpn() {
+	local v h
+	v=$(fidfh_ip vpn) h=$(fidfh_ip vpn | sed 's/\.[0-9]*$//').1
+	printf '%s:443 %s:53 %s:22 %s:8006 %s:3128' "$v" "$v" "$h" "$h" "$h"
+}
+
+# coupures_flux DURÉE : lignes de coupure des flux de contrôle NetBird comptées
+# dans les DURÉE dernières secondes des journaux — dans la pile « vpn » (pair de
+# routage, écouteur, services), dans le proxy de la DMZ, chez l'appareil de test.
+coupures_flux() {
+	local motif='job stream disconnected|Stream receive error|disconnected from the Signal|disconnected from the Management|i/o timeout|recv job response error|aborting with incomplete response'
+	printf '%s %s %s' \
+		"$(texte_vm "$(fidfh_ip vpn)" "cd /opt/fidfh/vpn && docker compose logs --since ${1}s routeur caddy management signal 2>&1 | grep -c -E '$motif' || true")" \
+		"$(texte_vm "$(fidfh_ip proxy)" "cd /opt/fidfh/proxy && docker compose logs --since ${1}s caddy 2>&1 | grep -c -E '$motif' || true")" \
+		"$(texte_vm "$(poste_ip)" "cd /opt/fidfh/poste && docker compose logs --since ${1}s client 2>&1 | grep -c -E '$motif' || true")"
+}
+
+# I1. L'appareil est inscrit : ses services sont rendus, le tunnel est monté, et
+# les flux de contrôle tiennent — plus de deux minutes sans coupure, chez
+# l'appareil, chez le pair de routage et dans les journaux des deux inverseurs.
+# (Avant la pose du délai de lecture de Caddy, chaque flux tombait à 60,0 s.)
+t_I1() {
+	poste_present || { absent I1 "aucune VM « poste » inscrite au VPN de test (rôle « poste », test seulement)"; return; }
+	local etat coupees
+	etat=$(poste_etat)
+	poste_connecte || { echec I1 "appareil de test : $etat"; return; }
+	sleep 130
+	poste_connecte || { echec I1 "appareil de test après deux minutes : $(poste_etat)"; return; }
+	coupees=$(coupures_flux 140)
+	[ "$coupees" = "0 0 0" ] && ok_test I1 "appareil inscrit : gestion, signal et relais rendus, tunnel monté (${etat#*tunnel=}) ; aucune coupure de flux de contrôle en 130 s, chez l'appareil, chez le pair de routage et aux deux étages" ||
+		echec I1 "coupures de flux de contrôle pendant deux minutes (VPN, proxy de la DMZ, appareil : $coupees ligne(s))"
+}
+
+# noms_internes : les noms internes de l'environnement, un par ligne.
+noms_internes() { local app; for app in intranet suite messagerie sfu-interne monitoring; do fidfh_fqdn "$app"; done; }
+
+# noms_internes_servis : depuis l'appareil, par la porte (TLS reconnu), chaque
+# nom interne répond-il par sa propre application ? Rend « conformes », ou ce
+# qui ne répond pas comme attendu.
+noms_internes_servis() {
+	local -a noms
+	mapfile -t noms < <(noms_internes)
+	dans_vm_args "$(poste_ip)" "$(fidfh_ip vpn)" "${noms[@]}" 2>/dev/null <<'NOMS' | tail -n 1 || echo injoignable
+porte=$1
+shift
+mauvais=""
+for nom in "$@"; do
+	case "$nom" in *sfu-interne*) chemin=/health ;; *) chemin=/ ;; esac
+	code=$(curl -s -o /dev/null -m 15 --cacert /opt/fidfh/common/ca-root.crt --resolve "$nom:443:$porte" -w '%{http_code}' "https://$nom$chemin" || true)
+	case "$code" in 200 | 301 | 302 | 303 | 307 | 308) ;; *) mauvais="$mauvais $nom→${code:-000}" ;; esac
+done
+echo "${mauvais:-conformes}"
+NOMS
+}
+
+# I2. Rien de l'interne sans le VPN, l'essentiel avec. Le client arrêté, aucun
+# port TCP de la zone interne ni de l'hôte ne répond depuis l'appareil. Le client
+# relancé : la porte de la VM du VPN (HTTPS et DNS) et SSH, console et proxy
+# SPICE de l'hôte répondent, rien d'autre, et les noms internes sont servis.
+t_I2() {
+	poste_present || { absent I2 "aucune VM « poste » inscrite au VPN de test (rôle « poste », test seulement)"; return; }
+	poste_connecte || { echec I2 "appareil de test avant l'essai : $(poste_etat)"; return; }
+	local tous attendues ouverts fermees="" mauvais="" noms
+	tous=$(cibles_interne)
+	poste_client stop
+	if ! attendre_que poste_coupe 60; then
+		poste_client start
+		echec I2 "le client arrêté, le tunnel reste monté : $(poste_etat)"
+		return
+	fi
+	ouverts=$(sonde "$(poste_ip)" "$tous")
+	[ "$ouverts" = aucun ] || fermees=" sans VPN →$ouverts"
+	poste_client start
+	if ! attendre_que poste_connecte 180; then
+		echec I2 "le client relancé, l'appareil ne se reconnecte pas : $(poste_etat)${fermees:+ ;$fermees}"
+		return
+	fi
+	attendues=$(cibles_ouvertes_par_vpn)
+	ouverts=$(sonde "$(poste_ip)" "$tous")
+	meme_cibles "$ouverts" "$attendues" || mauvais=" avec VPN →$ouverts (attendu :$attendues)"
+	noms=$(noms_internes_servis)
+	[ "$noms" = conformes ] || mauvais="$mauvais noms internes :$noms"
+	if [ -z "$fermees" ] && [ -z "$mauvais" ]; then
+		ok_test I2 "sans VPN : aucun des $(wc -w <<<"$tous") ports de l'interne et de l'hôte ne répond ; avec VPN : la porte (HTTPS, DNS), SSH, console et proxy SPICE de l'hôte répondent, rien d'autre ; les 5 noms internes sont servis"
+	else
+		echec I2 "à corriger :$fermees$mauvais"
+	fi
+}
+
+# I3. SSH et console de l'hôte par le VPN, refusés sans lui. Avec le tunnel, les
+# trois ports répondent depuis l'appareil, et ce sont bien ceux de l'hôte : la
+# bannière SSH, la page de connexion de la console. Sans le tunnel : ni par
+# l'adresse interne ni par l'adresse publique de l'hôte. (Le scan venu
+# d'Internet est le test R1, depuis le poste de l'utilisateur.)
+t_I3() {
+	poste_present || { absent I3 "aucune VM « poste » inscrite au VPN de test (rôle « poste », test seulement)"; return; }
+	poste_connecte || { echec I3 "appareil de test avant l'essai : $(poste_etat)"; return; }
+	local hote publique ports ouverts banniere console fermees="" mauvais=""
+	hote=$(fidfh_ip vpn | sed 's/\.[0-9]*$//').1
+	publique=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
+	ports="$hote:22 $hote:8006 $hote:3128"
+	ouverts=$(sonde "$(poste_ip)" "$ports")
+	meme_cibles "$ouverts" "$ports" || mauvais="$mauvais par le VPN →$ouverts (attendu :$ports)"
+	banniere=$(texte_vm "$(poste_ip)" "exec 3<>/dev/tcp/$hote/22 && timeout 10 head -n 1 <&3" | tr -d '\r')
+	[[ ${banniere:-} == SSH-2.0-* ]] || mauvais="$mauvais bannière SSH par le VPN : « ${banniere:-aucune} »"
+	console=$(texte_vm "$(poste_ip)" "curl -sk -o /dev/null -m 15 -w '%{http_code}' https://$hote:8006/")
+	[ "$console" = 200 ] || mauvais="$mauvais console par le VPN : code ${console:-aucun}"
+	# Sans le tunnel : ni l'adresse interne ni l'adresse publique de l'hôte.
+	poste_client stop
+	if ! attendre_que poste_coupe 60; then
+		poste_client start
+		echec I3 "le client arrêté, le tunnel reste monté : $(poste_etat)"
+		return
+	fi
+	ouverts=$(sonde "$(poste_ip)" "$ports $publique:22 $publique:8006 $publique:3128")
+	[ "$ouverts" = aucun ] || fermees=" sans VPN →$ouverts"
+	poste_client start
+	if ! attendre_que poste_connecte 180; then
+		echec I3 "le client relancé, l'appareil ne se reconnecte pas : $(poste_etat)${fermees:+ ;$fermees}$mauvais"
+		return
+	fi
+	if [ -z "$fermees" ] && [ -z "$mauvais" ]; then
+		ok_test I3 "par le VPN : SSH (bannière « ${banniere%% *} »), console (200) et proxy SPICE de l'hôte répondent ; sans VPN : aucun ne répond, ni par l'adresse interne ni par l'adresse publique"
+	else
+		echec I3 "à corriger :$fermees$mauvais"
+	fi
+}
+
+# I4. Un appareil révoqué est coupé. Le sien est retiré du service de gestion par
+# l'API (pile « vpn », jeton personnel du compte de test, jamais affiché) ; il
+# perd son tunnel, et la porte ne répond plus. Remis en service avec son état
+# effacé, il se réinscrit par sa clé de mise en route et retrouve le tunnel.
+t_I4() {
+	poste_present || { absent I4 "aucune VM « poste » inscrite au VPN de test (rôle « poste », test seulement)"; return; }
+	poste_connecte || { echec I4 "appareil de test avant l'essai : $(poste_etat)"; return; }
+	local porte retire etat ouverts
+	porte=$(fidfh_ip vpn):443
+	retire=$(dans_vm_args "$(fidfh_ip vpn)" "${FIDFH_PREFIX}poste-batterie" 2>/dev/null <<'RETIRE' | tail -n 1 || echo injoignable
+cd /opt/fidfh/vpn || exit 1
+. /opt/fidfh/common/lib.sh
+# Le jeton personnel du compte de test, comme à l'installation (install.sh) : il
+# reste dans l'environnement de ce script et ne s'affiche pas.
+NETBIRD_PAT=$(env NETBIRD_DOMAIN="$(env_get NETBIRD_DOMAIN)" KC_ISSUER="$(env_get KC_ISSUER)" DMZ_PROXY_IP="$(env_get DMZ_PROXY_IP)" \
+	FIDFH_IP_DMZ="$(env_get FIDFH_IP_DMZ)" FIDFH_PILE="$PWD" ${FIDFH_CACERT:+FIDFH_CACERT="$FIDFH_CACERT"} python3 jeton-admin.py) ||
+	{ echo "jeton refuse"; exit 0; }
+export NETBIRD_PAT
+. ./api.sh
+appeler GET "/peers?name=$1"
+[ "$API_CODE" = 200 ] || { echo "lectures des pairs : code $API_CODE"; exit 0; }
+id=$(id_par_nom "$1" <<< "$RETOUR")
+[ -n "$id" ] || { echo "l appareil n est pas inscrit"; exit 0; }
+appeler DELETE "/peers/$id"
+echo "suppression : code $API_CODE"
+RETIRE
+)
+	[[ "$retire" == "suppression : code 200" ]] || { echec I4 "révocation par l'API NetBird : $retire"; return; }
+	if ! attendre_que poste_coupe 180; then
+		echec I4 "l appareil retiré du service de gestion garde son tunnel : $(poste_etat)"
+		return
+	fi
+	etat=$(poste_etat)
+	ouverts=$(sonde "$(poste_ip)" "$porte")
+	# Réinscription : le client repart d'un état neuf, avec sa clé de mise en route.
+	texte_vm "$(poste_ip)" 'cd /opt/fidfh/poste && docker compose stop client >/dev/null 2>&1; docker volume rm fidfh-poste_client-netbird >/dev/null 2>&1; docker compose up -d client >/dev/null 2>&1' >/dev/null
+	if ! attendre_que poste_connecte 180; then
+		echec I4 "révoqué : $etat, porte →$ouverts ; mais l appareil ne se réinscrit pas : $(poste_etat)"
+		return
+	fi
+	if [ "$ouverts" = aucun ]; then
+		ok_test I4 "l appareil retiré du service de gestion perd son tunnel (${etat#conteneur=}) et n'atteint plus la porte ; réinscrit par sa clé, il retrouve le tunnel"
+	else
+		echec I4 "l appareil révoqué perd son tunnel, mais atteint encore la porte →$ouverts ($etat)"
+	fi
+}
+
+# I5. Les noms internes ne sont résolus que par le DNS de NetBird. Sur l'appareil,
+# le résolveur local de NetBird rend l'adresse de la porte pour chaque nom
+# interne ; un résolveur public et celui de la VM n'en rendent pas — et rendent
+# bien un nom public (ils répondent). Ce résolveur écoute sur l'adresse du
+# tunnel, pas sur 127.0.0.1 (vu sur l'appareil de test) : c'est là qu'il est
+# interrogé.
+t_I5() {
+	poste_present || { absent I5 "aucune VM « poste » inscrite au VPN de test (rôle « poste », test seulement)"; return; }
+	poste_connecte || { echec I5 "appareil de test avant l'essai : $(poste_etat)"; return; }
+	local porte lu nom netbird public systeme mauvais=""
+	local -a noms
+	porte=$(fidfh_ip vpn)
+	mapfile -t noms < <(noms_internes; echo "$FIDFH_DOMAIN")
+	lu=$(dans_vm_args "$(poste_ip)" "$porte" "${noms[@]}" 2>/dev/null <<'DNS' || echo "injoignable - - -"
+porte=$1
+shift
+tunnel=$(ip -4 -o addr show dev wt0 | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+[ -n "$tunnel" ] || { echo "sans-tunnel - -"; exit 0; }
+python3 - "$porte" "$tunnel" "$@" <<'PY'
+import socket, struct, sys
+
+porte, tunnel = sys.argv[1], sys.argv[2]
+systeme = ""
+for ligne in open("/etc/resolv.conf"):
+    if ligne.startswith("nameserver "):
+        systeme = ligne.split()[1]
+        break
+
+# adresse SERVEUR NOM : la première adresse du nom, ou « - » (aucune réponse, ou
+# port fermé).
+def adresse(serveur, nom):
+    if not serveur:
+        return "-"
+    question = b"".join(bytes([len(m)]) + m.encode() for m in nom.split(".")) + b"\x00"
+    requete = b"\xab\xcd" + struct.pack("!HHHHH", 0x0100, 1, 0, 0, 0) + question + struct.pack("!HH", 1, 1)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(5)
+    try:
+        sock.sendto(requete, (serveur, 53))
+        reponse, _ = sock.recvfrom(4096)
+    except OSError:
+        return "-"
+    pos = 12
+    while reponse[pos] != 0:
+        pos += 1 + reponse[pos]
+    pos += 5
+    for _ in range(struct.unpack("!H", reponse[6:8])[0]):
+        if reponse[pos] & 0xC0 == 0xC0:
+            pos += 2
+        else:
+            while reponse[pos] != 0:
+                pos += 1 + reponse[pos]
+            pos += 1
+        type_, _classe, _ttl, longueur = struct.unpack("!HHIH", reponse[pos:pos + 10])
+        pos += 10
+        if type_ == 1 and longueur == 4:
+            return socket.inet_ntoa(reponse[pos:pos + 4])
+        pos += longueur
+    return "-"
+
+for nom in sys.argv[3:]:
+    print(nom, adresse(tunnel, nom), adresse("1.1.1.1", nom), adresse(systeme, nom))
+PY
+DNS
+)
+	while read -r nom netbird public systeme; do
+		[ -n "$nom" ] || continue
+		if [ "$nom" = "$FIDFH_DOMAIN" ]; then
+			[ "$netbird" != - ] && [ "$public" != - ] && [ "$systeme" != - ] || mauvais="$mauvais contrôle : $nom résolu par NetBird « $netbird », public « $public », VM « $systeme »"
+		else
+			[ "$netbird" = "$porte" ] && [ "$public" = - ] && [ "$systeme" = - ] || mauvais="$mauvais $nom (NetBird « $netbird », public « $public », VM « $systeme »)"
+		fi
+	done <<<"$lu"
+	[ -z "$mauvais" ] && ok_test I5 "les 5 noms internes : résolus par le seul DNS de NetBird, vers la porte ; ni un résolveur public ni celui de la VM ne les connaissent — et répondent aux noms publics" ||
+		echec I5 "résolution des noms :$mauvais"
+}
 
 # === Monitoring ===================================================================
 # Les ports de la supervision sont publiés sur l'adresse de sa VM, et non sur
