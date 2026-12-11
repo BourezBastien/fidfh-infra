@@ -227,7 +227,13 @@ echo "  compte de service netbird_backend : rôles view-users, query-users, mana
 # défaut de ce client (les jetons du compte de service la portent d'office).
 portee_admin=$(uuid_ou_vide client-scopes -r "$KEYCLOAK_REALM" -q name=kc-admin-api --fields id)
 [ -n "$portee_admin" ] || die "portée cliente « kc-admin-api » introuvable dans le realm $KEYCLOAK_REALM (Keycloak antérieur à 26.8.2 ?)"
-kc update "clients/$CLIENT_UUID/default-client-scopes/$portee_admin" -r "$KEYCLOAK_REALM" >/dev/null
+# L'ajout d'une portée aux portées par défaut se fait par un POST (corps
+# « id »). Déjà présente, l'API répond un refus qui ne change rien : la
+# vérification qui suit fait foi. (Un « PUT » sur l'élément est un no-op sur
+# un client qui vient d'être créé : vu le 2026-12-11, premier passage en
+# production, la portée n'arrivait pas dans la liste.)
+kc create "clients/$CLIENT_UUID/default-client-scopes" -r "$KEYCLOAK_REALM" \
+	-s "id=$portee_admin" >/dev/null 2>&1 || true
 portees=$({ kc get "clients/$CLIENT_UUID/default-client-scopes" -r "$KEYCLOAK_REALM" --fields name || true; } |
 	/usr/bin/grep -oE '"name" : "[^"]*"' | cut -d'"' -f4 | paste -sd, - || true)
 [[ ",$portees," == *",kc-admin-api,"* ]] ||
