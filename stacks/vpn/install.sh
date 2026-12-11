@@ -217,6 +217,14 @@ done
 if [ "$FIDFH_ENV" = "test" ]; then env_secret TEST_ALICE_PASSWORD; fi
 ok "secrets présents dans .env (non affichés)"
 
+# Le service de gestion annonce aux pairs, depuis son fichier de configuration,
+# l'adresse du service de signal : « https » sur le nom public, que le proxy de
+# la DMZ sert en TLS. Annoncé en « http » — le schéma de l'écouteur interne —,
+# le client l'appelait en clair au port 443 du proxy, qui fermait la connexion :
+# la gestion seule se connectait, jamais le signal (vu au rodage, sur une
+# capture d'en-têtes). Le fichier dit aussi de ne créer aucune politique par
+# défaut (tout pair vers tout pair, tous ports) : setup-key.sh désactive celle
+# qu'un domaine déjà créé porte.
 etape "Configuration de NetBird (management.json)"
 KC_ISSUER=$(env_get KC_ISSUER)
 rendre management.json.tmpl management.json \
@@ -235,12 +243,20 @@ if command -v python3 >/dev/null; then
 		die "management.json n'est pas du JSON valide"
 fi
 ok "management.json rendu (0600), JSON valide"
+# Les deux annonces d'un pair au service de signal et à sa politique par défaut,
+# contrôlées sur le fichier rendu : l'une a déjà coûté un pair de routage muet.
+grep -q '"Proto": "https"' management.json ||
+	die "management.json : le service de signal n est pas annoncé en https (management.json.tmpl)"
+grep -q '"DisableDefaultPolicy": true' management.json ||
+	die "management.json : la politique par défaut n est pas désactivée (management.json.tmpl)"
 
 etape "Conteneurs"
 compose_up
 # Caddy, CoreDNS et le service de gestion lisent leurs fichiers montés à leur
-# démarrage seuls : ils redémarrent quand ces fichiers changent.
-relancer_si_change vpn "$(empreinte_fichiers Caddyfile Corefile management.json)" caddy dns management
+# démarrage seuls : ils redémarrent quand ces fichiers changent. Le routeur
+# aussi : il tient du service de gestion, à sa connexion, l'adresse du service
+# de signal, qui est dans management.json.
+relancer_si_change vpn "$(empreinte_fichiers Caddyfile Corefile management.json)" caddy dns management routeur
 
 etape "Réglage du realm et des clients (keycloak-config)"
 # Un seul passage : le conteneur s'arrête normalement. Son code de sortie dit
@@ -292,15 +308,19 @@ fi
 # services (gestion, signal, relais). Sans clé — en production, avant le geste
 # de l'administrateur —, il attend : rien n'est contrôlé, c'est dit.
 # routeur_pret : la sortie JSON de « netbird status », dans le conteneur, dit
-# ses trois services connectés.
+# ses trois services rendus : gestion et signal connectés, au moins un relais
+# disponible (les champs y sont en minuscules : management, signal, relais —
+# vu au rodage).
 routeur_pret() {
 	docker compose exec -T routeur netbird status --json 2>/dev/null </dev/null | python3 -c '
 import json, sys
 try:
-	d = json.load(sys.stdin)
+    d = json.load(sys.stdin)
 except ValueError:
-	sys.exit(1)
-sys.exit(0 if all(d.get(k, {}).get("connected") is True for k in ("Management", "Signal", "Relay")) else 1)
+    sys.exit(1)
+ok = d.get("management", {}).get("connected") is True and d.get("signal", {}).get("connected") is True \
+    and (d.get("relays") or {}).get("available", 0) >= 1
+sys.exit(0 if ok else 1)
 '
 }
 if [ -n "$(env_get NETBIRD_ROUTEUR_KEY)" ]; then

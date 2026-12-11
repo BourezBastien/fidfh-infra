@@ -77,15 +77,18 @@ ok "fichier hosts du conteneur écrit : ${NETBIRD_DOMAIN} → $(env_get DMZ_PROX
 etape "Conteneur du client NetBird"
 compose_up
 # tunnel_pret : la sortie JSON de « netbird status », dans le conteneur, dit
-# ses trois services connectés.
+# ses trois services rendus : gestion et signal connectés, au moins un relais
+# disponible (champs en minuscules : management, signal, relais).
 tunnel_pret() {
 	docker compose exec -T client netbird status --json 2>/dev/null </dev/null | python3 -c '
 import json, sys
 try:
-	d = json.load(sys.stdin)
+    d = json.load(sys.stdin)
 except ValueError:
-	sys.exit(1)
-sys.exit(0 if all(d.get(k, {}).get("connected") is True for k in ("Management", "Signal", "Relay")) else 1)
+    sys.exit(1)
+ok = d.get("management", {}).get("connected") is True and d.get("signal", {}).get("connected") is True \
+    and (d.get("relays") or {}).get("available", 0) >= 1
+sys.exit(0 if ok else 1)
 '
 }
 n=0

@@ -309,16 +309,26 @@ controle_dns "résolveur : ${NETBIRD_DOMAIN} n'y est pas (nom public)" "$FIDFH_I
 
 if [ -n "$CLE_ROUTEUR" ]; then
 	echo "== 5. Pair de routage (conteneur « routeur »)"
-	# « netbird status », en JSON : ses trois services sont-ils connectés ?
+	# « netbird status », en JSON : ses trois services sont-ils rendus — gestion
+	# et signal connectés, au moins un relais disponible ? (champs en minuscules)
 	services=$(docker compose exec -T routeur netbird status --json 2>/dev/null </dev/null | python3 -c '
 import json, sys
 try:
-	d = json.load(sys.stdin)
+    d = json.load(sys.stdin)
 except ValueError:
-	print("illisible"); sys.exit()
-print(" ".join("oui" if d.get(k, {}).get("connected") is True else "non" for k in ("Management", "Signal", "Relay")))
+    print("illisible"); sys.exit()
+print(" ".join([
+    "oui" if d.get("management", {}).get("connected") is True else "non",
+    "oui" if d.get("signal", {}).get("connected") is True else "non",
+    "oui" if (d.get("relays") or {}).get("available", 0) >= 1 else "non",
+]))
 ' 2>/dev/null || echo "sans-réponse")
-	controle "pair de routage : gestion, signal, relais connectés" "oui oui oui" "$services"
+	controle "pair de routage : gestion, signal, relais rendus" "oui oui oui" "$services"
+	# Ce que le service de gestion annonce au pair : le signal en https (le nom
+	# public, servi en TLS par le proxy de la DMZ). En « http », le client
+	# l'appelait en clair au port 443 du proxy (vu au rodage).
+	controle "service de gestion : le signal annoncé en https (management.json)" "https" \
+		"$(sed -n 's/^[[:space:]]*"Proto":[[:space:]]*"\(https\{0,1\}\)".*/\1/p' management.json | tail -n 1)"
 	# Le tunnel existe dans la VM (réseau de l'hôte) : le pair a son adresse.
 	tunnel=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{print $4}' | head -n 1)
 	if [[ $tunnel =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]; then

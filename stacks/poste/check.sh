@@ -69,16 +69,21 @@ controle "redémarrage du conteneur" "unless-stopped" "${redemarrage:-absent}"
 controle "image du client NetBird" "netbirdio/netbird:0.85.0" "${image:-absent}"
 
 # --- Connexion et tunnel ---------------------------------------------------------
-# « netbird status », en JSON : ses trois services sont-ils connectés ?
+# « netbird status », en JSON : ses trois services sont-ils rendus — gestion et
+# signal connectés, au moins un relais disponible ? (champs en minuscules)
 services=$(docker compose exec -T client netbird status --json 2>/dev/null </dev/null | python3 -c '
 import json, sys
 try:
-	d = json.load(sys.stdin)
+    d = json.load(sys.stdin)
 except ValueError:
-	print("illisible"); sys.exit()
-print(" ".join("oui" if d.get(k, {}).get("connected") is True else "non" for k in ("Management", "Signal", "Relay")))
+    print("illisible"); sys.exit()
+print(" ".join([
+    "oui" if d.get("management", {}).get("connected") is True else "non",
+    "oui" if d.get("signal", {}).get("connected") is True else "non",
+    "oui" if (d.get("relays") or {}).get("available", 0) >= 1 else "non",
+]))
 ' 2>/dev/null || echo "sans-réponse")
-controle "appareil : gestion, signal, relais connectés" "oui oui oui" "$services"
+controle "appareil : gestion, signal, relais rendus" "oui oui oui" "$services"
 
 tunnel=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{print $4}' | head -n 1)
 if [[ $tunnel =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]; then
