@@ -370,25 +370,27 @@ fi
 # propre, puis les contrôles de nouveau. Les piles reprennent seules (Docker
 # relance leurs conteneurs ; le disque est déverrouillé par Clevis → Tang).
 if [ "${redemarrage:-0}" = 1 ]; then
+	# L'identifiant du démarrage courant change au redémarrage : c'est lui qui
+	# dit « redémarrée ». Une VM qui s'arrête puis revient en moins de deux
+	# sondes n'est jamais vue arrêtée (vu : revenue en quarante secondes, et la
+	# commande en échec alors que tout avait marché).
+	avant=$(vm_ssh "cat /proc/sys/kernel/random/boot_id")
 	etape "Redémarrage de la VM : la mémoire ou les processeurs de la table des machines s'appliquent au démarrage"
 	qm reboot "$VMID" >/dev/null
-	# Elle doit d'abord s'arrêter : tant qu'elle répond, le redémarrage n'a pas
-	# eu lieu, et ses contrôles tourneraient sur l'ancienne taille.
-	sleep 10
+	apres=""
 	n=0
-	arrets=0
-	while [ "$arrets" -lt 2 ]; do
-		if vm_ssh true >/dev/null 2>&1; then arrets=0; else arrets=$((arrets + 1)); fi
+	while [ "$apres" = "$avant" ] || [ -z "$apres" ]; do
+		apres=$(vm_ssh "cat /proc/sys/kernel/random/boot_id" 2>/dev/null || true)
 		n=$((n + 1))
-		[ "$n" -lt 36 ] || die "la VM ne s est pas arrêtée en 3 min (qm reboot $VMID) : la nouvelle taille n est pas appliquée"
-		sleep 5
+		[ "$n" -lt 60 ] || die "la VM n a pas répondu depuis son redémarrage (7 min) : déverrouillage ou cloud-init en cause. Console : qm terminal $VMID"
+		sleep 7
 	done
-	n=0
-	until vm_ssh true >/dev/null 2>&1; do
-		n=$((n + 1))
-		[ "$n" -lt 42 ] || die "la VM ne répond pas après son redémarrage : déverrouillage ou cloud-init en cause. Console : qm terminal $VMID"
-		sleep 10
-	done
+	# Ce qui tourne maintenant doit être ce que dit la table.
+	memoire=$(( $(qm status "$VMID" --verbose | awk '$1 == "maxmem:" { print $2 }') / 1048576 ))
+	coeurs=$(qm status "$VMID" --verbose | awk '$1 == "cpus:" { print $2 }')
+	[ "$memoire" = "$MEM" ] && [ "$coeurs" = "$CORES" ] ||
+		die "après son redémarrage, la VM tourne avec ${coeurs} processeur(s) et ${memoire} Mio ; la table en prévoit ${CORES} et ${MEM} (qm config $VMID)"
+	echo "  VM redémarrée : ${coeurs} processeur(s), ${memoire} Mio, conformes à la table des machines"
 	for pile in "${PILES[@]}"; do
 		etape "Contrôles de la pile $pile après le redémarrage (check.sh, dans la VM)"
 		if ! vm_ssh "sh -c 'cd /opt/fidfh/$pile && bash check.sh'"; then
