@@ -15,6 +15,12 @@
 #   bash tests/batterie/batterie.sh --suite-redemarrage    S3, second temps : toutes
 #                   les VM sont revenues seules, et chaque pile passe ses contrôles
 #
+#   S4 : Tang coupé, la VM sfu est éteinte puis relancée — elle ne doit pas
+#   revenir seule ; la demande de phrase de l'initramfs arrive sur la console
+#   série (ttyS0, socket de la VM), la phrase de secours y est envoyée depuis
+#   l'hôte par l'entrée standard, Tang est relancé quoi qu'il arrive, et la VM
+#   revient seule de nouveau au redémarrage suivant.
+#
 # Les tests d'applications (A) sont dans applications.sh, ceux de la visio (V)
 # dans visio.sh, ceux de l'interne et de la supervision (I, M) dans interne.sh.
 #
@@ -385,10 +391,15 @@ t_S3() {
 	armer)
 		local role mauvais=""
 		for role in "${ROLES[@]}"; do
-			[ "$(qm config "$(fidfh_params "$role")" | awk '$1 == "onboot:" { print $2 }')" = 1 ] || mauvais="$mauvais $role"
+			[ "$(qm config "$(fidfh_params "$role" | awk '{print $1}')" | awk '$1 == "onboot:" { print $2 }')" = 1 ] ||
+				mauvais="$mauvais $role(sans démarrage automatique)"
 		done
+		# Tang déverrouille les disques au démarrage des VM : s'il n'est pas
+		# levé, ou pas activé au démarrage de l'hôte, elles ne reviennent pas.
+		systemctl is-active tangd.socket >/dev/null 2>&1 || mauvais="$mauvais tang(inactif)"
+		[ "$(systemctl is-enabled tangd.socket 2>/dev/null)" = enabled ] || mauvais="$mauvais tang(sans démarrage automatique)"
 		if [ -n "$mauvais" ] || [ "$ARRETS" = 0 ]; then
-			echec S3 "redémarrage de l'hôte non armé : démarrage automatique absent pour :$mauvais"
+			echec S3 "redémarrage de l'hôte non armé :$mauvais"
 			return
 		fi
 		systemd-run --quiet --unit=fidfh-redemarrage-batterie --on-active=60 systemctl reboot &&
@@ -410,22 +421,224 @@ S3_apres() {
 			sleep 5
 		done
 		[ "$n" -lt 120 ] || { mauvais="$mauvais $role(non revenue)"; continue; }
-		pile=$(dans_vm_args "$ip" "$(fidfh_stack "$role")" "$role" 2>/dev/null <<'CONTROLE' || echo "injoignable"
+		# « grep -c » sort en erreur quand il ne compte rien : sans le « || true »,
+		# une pile conforme faisait sortir SSH en erreur et la VM passait pour
+		# injoignable — tout le test échouait sur des piles en bonne santé.
+		pile=$(dans_vm_args "$ip" "$(fidfh_stack "$role")" "$role" 2>/dev/null <<'CONTROLE' || true
 cd "/opt/fidfh/$1" || exit 1
-FIDFH_ROLE=$2 bash check.sh 2>&1 | grep -c -E 'ECHEC|ARRÊT'
+FIDFH_ROLE=$2 bash check.sh 2>&1 | /usr/bin/grep -c -E 'ECHEC|ARRÊT' || true
 CONTROLE
 )
-		case "$pile" in
+		case "${pile:-injoignable}" in
 		0) ;;
-		*) mauvais="$mauvais $role(${pile} lignes en échec)" ;;
+		injoignable) mauvais="$mauvais $role(injoignable)" ;;
+		*) mauvais="$mauvais $role(${pile} ligne(s) en échec)" ;;
 		esac
 	done
 	if [ -z "$mauvais" ]; then ok_test S3 "après le redémarrage de l'hôte : les 9 VM sont revenues seules (Clevis → Tang) et leurs piles passent leurs contrôles"
 	else echec S3 "après le redémarrage de l'hôte :$mauvais"; fi
 }
 
+# === S4 : la phrase de secours, sur la console série ==============================
+# Chaque VM déverrouille son disque dans l'initramfs par Clevis → Tang. Sans
+# Tang, l'initramfs demande la phrase de secours sur la console — et le noyau
+# est lancé avec console=ttyS0 (fabrique) : la demande arrive sur le socket
+# série de la VM (/var/run/qemu-server/<vmid>.serial0), pas au clavier que
+# « qm sendkey » pilote. La phrase de secours d'une VM de test est sur l'hôte
+# (/root/fidfh/vms/<nom>.txt, 0600) : elle passe par l'entrée standard d'un
+# processus root, jamais par un argument, une sortie ni un journal.
+S4_PY=$(cat <<'PY'
+import os, re, socket, sys, time
+
+PROMPT = re.compile("please unlock disk|please enter passphrase|enter passphrase", re.I)
+
+def brancher(chemin):
+	for _ in range(30):
+		if os.path.exists(chemin):
+			break
+		time.sleep(1)
+	erreurs = 0
+	while erreurs < 10:
+		try:
+			s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+			s.connect(chemin)
+			s.settimeout(1)
+			return s
+		except OSError:
+			erreurs += 1
+			time.sleep(1)
+	raise SystemExit("socket serie injoignable : " + chemin)
+
+def lire(s, duree):
+	buf = b""
+	fin = time.monotonic() + duree
+	while time.monotonic() < fin:
+		try:
+			morceau = s.recv(65536)
+			if not morceau:
+				break
+			buf += morceau
+			if len(buf) > 200000:
+				buf = buf[-200000:]
+		except socket.timeout:
+			continue
+	return buf
+
+chemin, mode = sys.argv[1], sys.argv[2]
+if mode == "lire":
+	s = brancher(chemin)
+	texte = lire(s, float(sys.argv[3])).decode("utf-8", "replace").replace("\r", "\n")
+	print("".join(c for c in texte if 32 <= ord(c) < 127 or c == "\n")[-800:])
+	sys.exit(0)
+if mode == "deverrouiller":
+	phrase = sys.stdin.readline().rstrip("\r\n")
+	if not phrase:
+		print("PHRASE_ABSENTE")
+		sys.exit(1)
+	s = brancher(chemin)
+	buf = b""
+	envoyes = 0
+	dernier = 0.0
+	fin = time.monotonic() + float(sys.argv[3])
+	while time.monotonic() < (fin if envoyes == 0 else dernier + 45):
+		try:
+			morceau = s.recv(65536)
+			if not morceau:
+				break
+			buf += morceau
+			if len(buf) > 200000:
+				buf = buf[-200000:]
+		except socket.timeout:
+			continue
+		vus = len(PROMPT.findall(buf.decode("utf-8", "replace")))
+		if vus > envoyes and vus <= 3:
+			s.sendall(phrase.encode() + b"\r")
+			envoyes = vus
+			dernier = time.monotonic()
+			time.sleep(1)
+	s.close()
+	if envoyes:
+		print("PHRASE_ENVOYEE:%d" % envoyes)
+		sys.exit(0)
+	print("PROMPT_INTROUVE")
+	sys.exit(3)
+print("mode inconnu : %s (lire | deverrouiller)" % mode)
+sys.exit(2)
+PY
+)
+
+# Console série d'une VM de la table des machines.
+s4_socket() { printf '/var/run/qemu-server/%s.serial0' "$(fidfh_params "$1" | awk '{print $1}')"; }
+# Fin de l'écran de la console, pour le diagnostic d'un échec ; rien de ce que
+# la console montre n'est secret, et l'appelant retire la phrase au cas où.
+s4_console() { python3 -c "$S4_PY" "$1" lire "${2:-8}" 2>/dev/null | tail -n "${3:-6}"; }
+# Retire les lignes qui contiennent la valeur reçue (jamais un argument : la
+# valeur passe par l'entrée standard de grep via un descripteur).
+sans_phrase() { /usr/bin/grep -a -v -F -f <(printf '%s' "$1") || true; }
+# phrase_vm RÔLE : la phrase de secours LUKS, lue sur l'hôte (0600). Rien ne
+# s'affiche ; la valeur reste dans la variable de l'appelant.
+phrase_vm() { sed -n 's/^luks_passphrase=//p' "/root/fidfh/vms/test-$1.txt" 2>/dev/null | tail -n 1; }
+
+# Remises de S4 : Tang relancé, puis la VM rendue joignable — quoi qu'il arrive
+# au test, la batterie rejoue à sa sortie celles qui ne sont pas faites.
+s4_tang() {
+	systemctl start tangd.socket 2>/dev/null || true
+	systemctl is-active tangd.socket >/dev/null 2>&1
+}
+s4_vm() {
+	local role=$1 ip vmid socket phrase n=0
+	ip=$(fidfh_ip "$role")
+	joignable "$ip" && return 0
+	vmid=$(fidfh_params "$role" | awk '{print $1}')
+	if ! qm status "$vmid" 2>/dev/null | /usr/bin/grep -q running; then
+		qm start "$vmid" >/dev/null 2>&1
+	fi
+	while [ "$n" -lt 24 ] && ! joignable "$ip"; do n=$((n + 1)); sleep 5; done
+	joignable "$ip" && return 0
+	# Toujours muette : elle peut attendre la phrase sur sa console (le test
+	# s'est arrêté avant de l'avoir envoyée). Dernier essai, borné.
+	socket=$(s4_socket "$role")
+	[ -S "$socket" ] || return 1
+	phrase=$(phrase_vm "$role")
+	[ -n "$phrase" ] || return 1
+	printf '%s\n' "$phrase" | python3 -c "$S4_PY" "$socket" deverrouiller 120 >/dev/null 2>&1 || true
+	n=0
+	while [ "$n" -lt 24 ] && ! joignable "$ip"; do n=$((n + 1)); sleep 5; done
+	joignable "$ip"
+}
+
 t_S4() {
-	echec S4 "non encore automatisé : Tang coupé, VM redémarrée, phrase de secours par la console"
+	[ "$ARRETS" = 1 ] || { manuel S4 "non joué (--sans-arret) : il coupe Tang et redémarre la VM sfu"; return; }
+	remise s4_tang
+	remise s4_vm sfu
+	local role=sfu vmid ip socket phrase demande n revenu duree etat controle extrait
+	read -r vmid ip <<<"$(fidfh_params "$role" | awk '{print $1, $4}')"
+	socket=$(s4_socket "$role")
+	[ -S "$socket" ] || { echec S4 "socket série absent : $socket"; return; }
+	phrase=$(phrase_vm "$role")
+	[ -n "$phrase" ] || { echec S4 "phrase de secours absente sur l'hôte (/root/fidfh/vms/test-$role.txt)"; return; }
+	# Tang coupé, coupé prouvé : plus d'écoute sur le port où Clevis le joint.
+	systemctl stop tangd.socket 2>/dev/null || true
+	if systemctl is-active tangd.socket >/dev/null 2>&1 || ss -ltn | /usr/bin/grep -q ':80 '; then
+		echec S4 "Tang coupé mais encore actif à l'écoute"
+		return
+	fi
+	# VM éteinte puis relancée : elle ne doit PAS revenir seule (90 s sans SSH :
+	# le cœur du test — si elle revient, Clevis n'avait pas besoin de Tang).
+	qm stop "$vmid" >/dev/null 2>&1 || true
+	qm wait "$vmid" --timeout 60 >/dev/null 2>&1 || true
+	qm start "$vmid" >/dev/null 2>&1 || { echec S4 "la VM ne démarre pas"; return; }
+	revenu=non
+	n=0
+	while [ "$n" -lt 18 ] && ! joignable "$ip"; do n=$((n + 1)); sleep 5; done
+	[ "$n" -lt 18 ] && revenu=oui
+	if [ "$revenu" = oui ]; then
+		echec S4 "la VM est revenue seule alors que Tang était coupé"
+		return
+	fi
+	# La demande de phrase arrive sur la console série ; la phrase part par
+	# l'entrée standard du processus root qui l'écrit sur la console.
+	demande=$(printf '%s\n' "$phrase" | python3 -c "$S4_PY" "$socket" deverrouiller 300 2>/dev/null)
+	if [[ "$demande" != PHRASE_ENVOYEE:[1-9]* ]]; then
+		extrait=$(s4_console "$socket" 8 6 | sans_phrase "$phrase" | tr '\n' ';')
+		echec S4 "aucune phrase acceptée sur la console en 300 s ($demande) ; console : $extrait"
+		return
+	fi
+	# Déverrouillée : SSH revient (5 minutes au plus), la pile passe ses contrôles.
+	n=0
+	while [ "$n" -lt 60 ] && ! joignable "$ip"; do n=$((n + 1)); sleep 5; done
+	if [ "$n" -ge 60 ]; then
+		extrait=$(s4_console "$socket" 8 6 | sans_phrase "$phrase" | tr '\n' ';')
+		echec S4 "la VM ne revient pas en SSH dans les 5 min après la phrase ; console : $extrait"
+		return
+	fi
+	controle=$(dans_vm_args "$ip" "$(fidfh_stack "$role")" "$role" 2>/dev/null <<'CONTROLE' || true
+cd "/opt/fidfh/$1" || exit 1
+FIDFH_ROLE=$2 bash check.sh 2>&1 | /usr/bin/grep -c -E 'ECHEC|ARRÊT' || true
+CONTROLE
+)
+	[ "${controle:-1}" = 0 ] || { echec S4 "la pile sfu ne passe pas ses contrôles après le déverrouillage ($controle)"; return; }
+	# Tang relancé (la remise s4_tang ne reste en attente que si ceci échoue).
+	systemctl start tangd.socket
+	systemctl is-active tangd.socket >/dev/null 2>&1 || { echec S4 "Tang relancé mais inactif"; return; }
+	remise_faite s4_tang
+	# Le déverrouillage automatique a-t-il survécu ? La liaison Clevis est
+	# encore là, et un second redémarrage ramène la VM toute seule.
+	etat=$(dans_vm "$ip" 2>/dev/null <<'VM' || echo injoignable
+periph=$(lsblk -nro PATH,FSTYPE | awk '$2 == "crypto_LUKS" { print $1; exit }')
+echo "$(cryptsetup luksDump "$periph" 2>/dev/null | grep -c ': clevis') $(findmnt -nro SOURCE /)"
+VM
+)
+	case "$etat" in
+	[1-9]*' /dev/mapper/'*) ;;
+	*) echec S4 "après le déverrouillage manuel : liaison Clevis ou racine non conforme [$etat]"; return ;;
+	esac
+	duree=$(arret_vm "$role" 420)
+	case "$duree" in
+	refuse | muette) echec S4 "second redémarrage (Tang relancé) : $duree"; return ;;
+	esac
+	remise_faite s4_vm "$role"
+	ok_test S4 "Tang coupé : la VM sfu n'est pas revenue seule en 90 s, la phrase de secours a été acceptée sur sa console série, sa pile passe ses contrôles ; Tang relancé : elle revient seule en ${duree} s"
 }
 
 t_S5() {
