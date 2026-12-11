@@ -4,6 +4,9 @@
     python3 connexion.py ouvrir       se connecter à une application
     python3 connexion.py demande      une requête, avec la session du pot
     python3 connexion.py formulaire   envoyer le formulaire qui porte un champ nommé
+    python3 connexion.py deconnexion  fermer la session d'un site Frappe, puis aller à
+                                      sa page de connexion (FIDFH_PAGE : page qui porte
+                                      le jeton du site ; FIDFH_SUITE : page ensuite)
     python3 connexion.py fermer       oublier la session (efface le pot)
 
 Paramètres, tous par l'environnement (aucun secret en argument de commande) :
@@ -156,7 +159,7 @@ def sauver(pot):
 		os.close(descripteur)
 
 
-def ouvrir(url, methode="GET", corps=None):
+def ouvrir(url, methode="GET", corps=None, entetes=None):
 	"""Une requête, sans suivre les redirections. Le pot est lu puis écrit."""
 	pot = charger()
 	ouvreur = urllib.request.build_opener(
@@ -169,7 +172,11 @@ def ouvrir(url, methode="GET", corps=None):
 		url,
 		data=corps,
 		method=methode,
-		headers={"User-Agent": "fidfh-batterie", **({"Content-Type": FORMULAIRE} if corps is not None else {})},
+		headers={
+			"User-Agent": "fidfh-batterie",
+			**({"Content-Type": FORMULAIRE} if corps is not None else {}),
+			**(entetes or {}),
+		},
 	)
 	try:
 		reponse = ouvreur.open(requete, timeout=20)
@@ -341,6 +348,43 @@ def envoyer_formulaire():
 	).ecrire()
 
 
+def deconnexion():
+	"""Fermer la session d'un site Frappe comme son interface le fait : un POST à
+	« /api/method/logout » (GET y est refusé), avec le jeton anti-falsification de
+	la session, écrit dans ses pages ; puis aller à la page de connexion, renvoi
+	par renvoi. Rend la page finale — jamais le jeton."""
+	url = parametre("FIDFH_URL")
+	origine = "https://%s" % urllib.parse.urlsplit(url).netloc
+	jeton = ""
+	for chemin in (parametre("FIDFH_PAGE"), "/app"):
+		if not chemin:
+			continue
+		_, _, brut, _ = suivre(origine + chemin)
+		trouve = re.search(r"""csrf_token["']?\s*[:=]\s*["']([A-Za-z0-9_-]+)""", decoder(brut))
+		if trouve:
+			jeton = trouve.group(1)
+			break
+	if not jeton:
+		Sortie(trouve=False, hote=urllib.parse.urlsplit(origine).netloc, chemin="/api/method/logout").ecrire()
+		return
+	etat, _, _ = ouvrir(origine + "/api/method/logout", "POST", entetes={"X-Frappe-CSRF-Token": jeton})
+	jeton = ""
+	if etat != 200:
+		Sortie(trouve=True, code=etat, hote=urllib.parse.urlsplit(origine).netloc, chemin="/api/method/logout").ecrire()
+		return
+	etat, _, brut, finale = suivre(origine + (parametre("FIDFH_SUITE") or "/login"))
+	hote, chemin = adresse(finale)
+	page = decoder(brut)
+	Sortie(
+		trouve=True,
+		code=etat,
+		hote=hote,
+		chemin=chemin,
+		formulaire_confirmlogout=formulaire_de(page, 'name="confirmLogout"')[0] is not None,
+		formulaire_connexion=formulaire_de(page, 'name="username"')[0] is not None,
+	).ecrire()
+
+
 def fermer():
 	if os.path.exists(POT):
 		os.remove(POT)
@@ -351,5 +395,6 @@ def fermer():
 	"ouvrir": connexion,
 	"demande": demande,
 	"formulaire": envoyer_formulaire,
+	"deconnexion": deconnexion,
 	"fermer": fermer,
-}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: arreter("usage : connexion.py ouvrir|demande|formulaire|fermer"))()
+}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: arreter("usage : connexion.py ouvrir|demande|formulaire|deconnexion|fermer"))()

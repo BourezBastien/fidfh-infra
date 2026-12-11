@@ -106,11 +106,12 @@ t_A4() {
 
 # connecte_extranet POT : la session porte-t-elle un compte de l'extranet ? Un
 # visiteur connecté qui demande la page de compte est renvoyé, sur le site, à
-# sa propre page ; sans session, il en part vers Keycloak.
+# sa propre page (« /users/<nom> » sous Open Intranet) ; sans session, il en
+# part vers Keycloak.
 connecte_extranet() {
 	local r
 	r=$(demande "$1" "https://$(fidfh_fqdn extranet)/user" FIDFH_SUIVRE=non)
-	[[ "$r" == *'"code": 30'* && "$r" == *'"location_hote": "'"$(fidfh_fqdn extranet)"'"'* && "$r" == *'"location_chemin": "/user/"'* ]]
+	[[ "$r" == *'"code": 30'* && "$r" == *'"location_hote": "'"$(fidfh_fqdn extranet)"'"'* && "$r" == *'"location_chemin": "/user'* ]]
 }
 
 t_A5() {
@@ -267,27 +268,33 @@ t_A8() {
 }
 
 t_A9() {
-	local mdp r1 r2 r3 mauvais=""
+	local mdp r1 r2 r3 site id mauvais=""
 	mdp=$(mot_de_passe_test keycloak)
+	site=$(fidfh_fqdn formations)
+	id=$(fidfh_fqdn id)
 	effacer_pots
-	se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" alice "$mdp" >/dev/null
-	connecte_comme "$POT_A" "$(fidfh_fqdn formations)" alice@fidfh.org || { effacer_pots; echec A9 "la connexion préalable a échoué"; return; }
-	# La déconnexion ferme la session du site, puis celle de Keycloak après
-	# sa confirmation.
-	r1=$(demande "$POT_A" "https://$(fidfh_fqdn formations)/api/method/logout" FIDFH_SUIVRE=non)
-	[[ "$r1" == *'"code": 302'* && "$r1" == *'logout'* ]] || mauvais="$mauvais déconnexion(${r1:0:160})"
-	envoie_formulaire "$POT_A" "https://$(fidfh_fqdn id)/realms/fidfh-public/protocol/openid-connect/logout?client_id=frappe_public&post_logout_redirect_uri=https%3A%2F%2F$(fidfh_fqdn formations)%2Flogin" confirmLogout >/dev/null 2>&1
-	[[ "$(demande "$POT_A" "https://$(fidfh_fqdn formations)/api/method/frappe.auth.get_logged_user" FIDFH_SUIVRE=non FIDFH_CHERCHER='Guest')" == *'"cherche": true'* ]] || mauvais="$mauvais session-du-site(ouverte)"
-	r2=$(se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/app" alice "")
-	[[ "$r2" == *'"formulaire_connexion": true'* ]] || mauvais="$mauvais session-Keycloak(rouverte : ${r2:0:160})"
+	se_connecter "$POT_A" "https://$site/courses" alice "$mdp" >/dev/null
+	connecte_comme "$POT_A" "$site" alice@fidfh.org || { effacer_pots; echec A9 "la connexion préalable a échoué"; return; }
+	# Frappe ferme la session du site et répond par un objet ; la page de
+	# connexion, ensuite, part une fois fermer celle de Keycloak (fidfh_sso),
+	# qui demande un clic. Sans cela, la session de Keycloak resterait ouverte
+	# et rouvrirait une session sans mot de passe.
+	r1=$(deconnecter "$POT_A" "https://$site/courses")
+	[[ "$r1" == *'"trouve": true'* && "$r1" == *'"code": 200'* && "$r1" == *'"formulaire_confirmlogout": true'* ]] || mauvais="$mauvais déconnexion(${r1:0:220})"
+	[[ "$(demande "$POT_A" "https://$site/api/method/frappe.auth.get_logged_user" FIDFH_CHERCHER='Guest')" == *'"cherche": true'* ]] || mauvais="$mauvais session-du-site(ouverte)"
+	r2=$(envoie_formulaire "$POT_A" "https://$id/realms/$REALM_PUBLIC/protocol/openid-connect/logout?client_id=frappe_public&post_logout_redirect_uri=https%3A%2F%2F$site%2Flogin" confirmLogout)
+	[[ "$r2" == *'"trouve": true'* && "$r2" == *'"hote": "'"$site"'"'* ]] || mauvais="$mauvais confirmation-Keycloak(${r2:0:200})"
+	# La session de Keycloak est fermée : sa console de compte redemande le compte.
+	r3=$(demande "$POT_A" "https://$id/realms/$REALM_PUBLIC/account")
+	[[ "$r3" == *'"formulaire_connexion": true'* && "$r3" == *'"boucle": false'* ]] || mauvais="$mauvais session-Keycloak(rouverte : ${r3:0:200})"
 	# Cas limites : un retour sans état valable est refusé, sans boucle ; la
 	# page de connexion d'un visiteur finit sur le formulaire de Keycloak.
-	r3=$(demande "$POT_B" "https://$(fidfh_fqdn formations)/api/method/frappe.integrations.oauth2_logins.login_via_keycloak?code=x&state=y")
+	r3=$(demande "$POT_B" "https://$site/api/method/frappe.integrations.oauth2_logins.login_via_keycloak?code=x&state=y")
 	[[ "$r3" == *'"code": 4'* && "$r3" == *'"boucle": false'* ]] || mauvais="$mauvais retour-falsifié(${r3:0:160})"
-	r3=$(demande "$POT_B" "https://$(fidfh_fqdn formations)/login")
+	r3=$(demande "$POT_B" "https://$site/login")
 	[[ "$r3" == *'"boucle": false'* && "$r3" == *'"formulaire_connexion": true'* ]] || mauvais="$mauvais visiteur-à-la-connexion(${r3:0:200})"
 	effacer_pots
-	[ -z "$mauvais" ] && ok_test A9 "déconnexion : session du site et de Keycloak fermées, le mot de passe est redemandé ; retours falsifiés refusés sans boucle" || echec A9 "$mauvais"
+	[ -z "$mauvais" ] && ok_test A9 "déconnexion : session du site fermée, puis celle de Keycloak (confirmation donnée), le compte est redemandé ; retours falsifiés refusés sans boucle" || echec A9 "$mauvais"
 }
 
 # === Visio ========================================================================

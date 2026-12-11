@@ -212,7 +212,8 @@ se_connecter() {
 demande() {
 	local -x FIDFH_POT="$1" FIDFH_URL="$2" FIDFH_RESOLUTION="" FIDFH_FORMULAIRE=""
 	shift 2
-	local -x "$@"
+	# Seul et sans nom, « local -x » énumère les variables exportées.
+	[ $# -eq 0 ] || local -x "$@"
 	local -x FIDFH_SUIVRE="${FIDFH_SUIVRE:-}" FIDFH_METHODE="${FIDFH_METHODE:-}" FIDFH_CORPS="${FIDFH_CORPS:-}" FIDFH_CHERCHER="${FIDFH_CHERCHER:-}"
 	naviguer demande
 }
@@ -220,6 +221,13 @@ demande() {
 envoie_formulaire() {
 	local -x FIDFH_POT="$1" FIDFH_URL="$2" FIDFH_FORMULAIRE="$3" FIDFH_RESOLUTION="" FIDFH_CHERCHER=""
 	naviguer formulaire
+}
+# deconnecter POT URL [PAGE [SUITE]] : ferme la session d'un site Frappe comme
+# son interface le fait, puis va à la page de connexion (PAGE : page du site qui
+# porte son jeton anti-falsification ; SUITE : la page où aller ensuite).
+deconnecter() {
+	local -x FIDFH_POT="$1" FIDFH_URL="$2" FIDFH_PAGE="${3:-}" FIDFH_SUITE="${4:-}" FIDFH_RESOLUTION="" FIDFH_FORMULAIRE="" FIDFH_CHERCHER=""
+	naviguer deconnexion
 }
 # connecte_comme POT NOM UTILISATEUR : la session porte-t-elle ce compte Frappe ?
 connecte_comme() {
