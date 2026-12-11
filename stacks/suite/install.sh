@@ -172,6 +172,36 @@ until docker compose exec -T backend curl -s --fail -H "Host: $nom" http://127.0
 	sleep 2
 done
 
+if [ "$FIDFH_ENV" = test ]; then
+	etape "Limites de débit des essais (batterie : plusieurs salles et invités par passe)"
+	# Suite limite la création de salle et l'entrée d'un invité à 10 par heure
+	# et par IP (documents Rate Limit posés à l'installation de l'application).
+	# La batterie crée trois salles et fait entrer trois invités à chaque passe,
+	# depuis l'unique appareil de test : en test seulement, ces deux limites
+	# passent à 60 par heure. En production, les valeurs de l'application restent.
+	docker compose exec -T backend "$PY" - "$nom" <<'PY' </dev/null
+import sys
+
+import frappe
+
+frappe.init(site=sys.argv[1], sites_path="sites")
+frappe.connect()
+for chemin in (
+	"suite.meet.api.meeting.create",
+	"suite.meet.api.meeting.join_meeting_as_guest",
+):
+	for nom in frappe.get_all("Rate Limit", filters={"method_path": chemin}, pluck="name"):
+		doc = frappe.get_doc("Rate Limit", nom)
+		if doc.limit != 60:
+			doc.limit = 60
+			doc.save(ignore_permissions=True)
+			print(nom, "->", 60)
+frappe.db.commit()
+frappe.destroy()
+PY
+	ok "limites de débit des essais : 60 par heure (création, entrée d un invité)"
+fi
+
 etape "Contrôles"
 # Un visiteur non connecté demande la page d'accueil : il part vers Keycloak.
 reponse=$(curl -s -o /dev/null -m 30 -D - -H "Host: $nom" -H "X-Forwarded-Proto: https" "http://$FIDFH_IP:$PORT/")

@@ -68,8 +68,12 @@ for ligne in reversed(sys.stdin.read().splitlines()):
 		sys.exit()
 print("erreur aucun-compte-rendu")' <<<"$1"
 }
-# champ_visio SORTIE CHAMP : valeur d'un champ du compte rendu, vide si absent.
-champ_visio() { resultat_visio "$1" | awk -v c="$2" '$1 == c { print $2; exit }'; }
+# champ_visio SORTIE CHAMP : valeur d'un champ du compte rendu (en entier pour
+# un message), vide si absent.
+champ_visio() { resultat_visio "$1" | awk -v c="$2" '$1 == c { $1 = ""; sub(/^ /, ""); print; exit }'; }
+# journal_visio SORTIE : les dernières lignes du journal du scénario (« visio :
+# … »), pour dire dans un échec ce que le scénario a vu.
+journal_visio() { grep "^visio : " <<<"$1" | tail -n 3 | cut -c1-200; }
 
 # livree_visio : le site de la visio répond-il (plus d'erreur « site inconnu ») ?
 livree_visio() { [ "$(code_chemin "https://$(fidfh_fqdn visio)/meet/une-salle")" != 404 ]; }
@@ -109,7 +113,7 @@ t_V2() {
 	[ -n "$mdp" ] || { echec V2 "mot de passe du compte de test alice introuvable dans la pile keycloak"; return; }
 	r=$(navigateur_visio conference "https://$(fidfh_fqdn visio)" alice "$mdp" --regles "$(regles_visio_public)")
 	if [ -n "$(champ_visio "$r" erreur)" ]; then
-		echec V2 "le scénario s'est interrompu : $(champ_visio "$r" erreur)"
+		echec V2 "le scénario s'est interrompu : $(champ_visio "$r" erreur) ; $(journal_visio "$r")"
 		return
 	fi
 	[ "$(champ_visio "$r" hote_rejoint)" = vrai ] && [ "$(champ_visio "$r" invite_rejoint)" = vrai ] &&
@@ -129,7 +133,7 @@ t_V3() {
 	[ -n "$mdp" ] || { echec V3 "mot de passe du compte de test alice introuvable dans la pile keycloak"; return; }
 	r=$(navigateur_visio salle_attente "https://$(fidfh_fqdn visio)" alice "$mdp" --regles "$(regles_visio_public)")
 	if [ -n "$(champ_visio "$r" erreur)" ]; then
-		echec V3 "le scénario s'est interrompu : $(champ_visio "$r" erreur)"
+		echec V3 "le scénario s'est interrompu : $(champ_visio "$r" erreur) ; $(journal_visio "$r")"
 		return
 	fi
 	[ "$(champ_visio "$r" en_attente)" = vrai ] && [ "$(champ_visio "$r" admise)" = vrai ] &&
@@ -149,7 +153,7 @@ t_V4() {
 	[ -n "$mdp" ] || { echec V4 "mot de passe du compte de test alice introuvable dans la pile keycloak"; return; }
 	r=$(navigateur_visio visiteur "https://$(fidfh_fqdn visio)" alice "$mdp" --regles "$(regles_visio_public)")
 	if [ -n "$(champ_visio "$r" erreur)" ]; then
-		echec V4 "le scénario s'est interrompu : $(champ_visio "$r" erreur)"
+		echec V4 "le scénario s'est interrompu : $(champ_visio "$r" erreur) ; $(journal_visio "$r")"
 		return
 	fi
 	creation=$(champ_visio "$r" creation)
@@ -184,7 +188,7 @@ t_V5() {
 	attendre_que poste_connecte 180 || { echec V5 "le client relancé, l'appareil ne se reconnecte pas : $(poste_etat)$fermees"; return; }
 	res=$(navigateur_visio interne "https://$(fidfh_fqdn suite)" "$compte" "$mdp" --regles "$(regles_visio_interne)")
 	if [ -n "$(champ_visio "$res" erreur)" ]; then
-		echec V5 "le scénario s'est interrompu : $(champ_visio "$res" erreur)$fermees"
+		echec V5 "le scénario s'est interrompu : $(champ_visio "$res" erreur) ; $(journal_visio "$res")$fermees"
 		return
 	fi
 	if [ "$fermees" ] ||
