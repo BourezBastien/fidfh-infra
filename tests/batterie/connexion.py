@@ -279,8 +279,11 @@ def demande():
 	boucle (une adresse déjà visitée) est signalée."""
 	url = parametre("FIDFH_URL")
 	suivre_redirections = parametre("FIDFH_SUIVRE", "oui") != "non"
-	methode = parametre("FIDFH_METHODE", "GET")
-	corps = parametre("FIDFH_CORPS")
+	methode = parametre("FIDFH_METHODE", "GET") or "GET"
+	# Un corps vide n'est pas un corps : la batterie pose la variable, vide,
+	# pour une lecture. Un corps vide envoyé comme formulaire avec un GET
+	# rendait 400 sur toute lecture (vu au rodage : aucune session reconnue).
+	corps = parametre("FIDFH_CORPS") or None
 	etat, entetes, brut = ouvrir(url, methode, corps.encode() if corps is not None else None)
 	visitees = [sans_requete(url)]
 	boucle = False
