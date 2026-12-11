@@ -83,14 +83,18 @@ fidfh_params() {
 	# (pile « poste », service « navigateur ») prennent de la place : image,
 	# puis deux Chromium et leur flux vidéo.
 	poste-test) echo "298 test-poste vmbr2 10.30.0.199 4 6144 24" ;;
+	# Production : tailles mesurées sur les machines de test le 2026-12-11
+	# (docs/decisions.md, « Mémoire de l'hôte »), seules sur l'hôte avec la
+	# supervision : 36 Go au total. Deux bancs Frappe (deux sites et Suite)
+	# ont besoin de 8 Go ; Keycloak, le VPN et les deux portails Drupal de 3.
 	proxy-prod) echo "110 dmz-proxy vmbr2 10.30.0.2 2 2048 8" ;;
-	keycloak-prod) echo "111 dmz-keycloak vmbr2 10.30.0.10 2 2048 8" ;;
-	frappe-prod) echo "112 dmz-frappe vmbr2 10.30.0.20 4 6144 64" ;;
-	drupal-prod) echo "113 dmz-drupal vmbr2 10.30.0.30 2 2048 20" ;;
+	keycloak-prod) echo "111 dmz-keycloak vmbr2 10.30.0.10 2 3072 8" ;;
+	frappe-prod) echo "112 dmz-frappe vmbr2 10.30.0.20 4 8192 64" ;;
+	drupal-prod) echo "113 dmz-drupal vmbr2 10.30.0.30 2 3072 20" ;;
 	sfu-prod) echo "114 dmz-sfu vmbr2 10.30.0.40 2 2048 8" ;;
-	vpn-prod) echo "210 int-vpn vmbr1 10.10.0.2 2 2048 10" ;;
-	frappe-int-prod) echo "211 int-frappe vmbr1 10.10.0.20 4 6144 64" ;;
-	drupal-int-prod) echo "212 int-drupal vmbr1 10.10.0.30 2 2048 20" ;;
+	vpn-prod) echo "210 int-vpn vmbr1 10.10.0.2 2 3072 10" ;;
+	frappe-int-prod) echo "211 int-frappe vmbr1 10.10.0.20 4 8192 64" ;;
+	drupal-int-prod) echo "212 int-drupal vmbr1 10.10.0.30 2 3072 20" ;;
 	monitoring-prod) echo "213 monitoring vmbr1 10.10.0.40 2 4096 24" ;;
 	*) die "rôle inconnu : $1 (environnement $FIDFH_ENV)" ;;
 	esac
