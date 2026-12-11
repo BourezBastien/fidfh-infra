@@ -83,6 +83,18 @@ if [ "$FIDFH_ENV" = test ]; then
 	ok "récepteurs de test : le puits de la pile (courriel sur 2525, webhook sur 8088)"
 else
 	env_set COMPOSE_FILE compose.yaml
+	# Récepteurs de production : apportés par l'hôte dans les secrets partagés
+	# (/root/fidfh/secrets/prod/monitoring.env, 0600, posé du poste de
+	# l'administrateur), ou déjà dans ce .env (saisie à la main sur la VM). Une
+	# valeur partagée non vide l'emporte : la relance du rôle applique le
+	# fichier de l'hôte. Sans aucun des deux, les alertes partent dans le vide
+	# (avertissement plus bas).
+	for variable in SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD \
+		SMTP_FROM SMTP_TO SMTP_REQUIRE_TLS DISCORD_WEBHOOK_URL; do
+		valeur=${!variable:-}
+		[ -n "$valeur" ] || continue
+		env_set "$variable" "$valeur"
+	done
 fi
 
 # --- 3. Cibles de Prometheus ------------------------------------------------------
