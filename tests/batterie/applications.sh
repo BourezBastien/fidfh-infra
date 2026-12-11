@@ -120,9 +120,10 @@ t_A5() {
 	# les rend ; un essai interrompu a pu le laisser sans).
 	groupes_du_compte_de_test
 	effacer_pots
-	# formations : une seule saisie, retour à la page demandée, session d'alice.
-	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" alice "$mdp")
-	[[ "$r" == *'"code": 200'* && "$r" == *'"chemin": "/courses"'* && "$r" == *'"saisies": 1'* ]] || mauvais="$mauvais formations(${r:0:200})"
+	# formations : une seule saisie, retour à la page demandée, session d'alice
+	# (le catalogue du LMS est /lms/courses : /courses y renvoie).
+	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/lms/courses" alice "$mdp")
+	[[ "$r" == *'"code": 200'* && "$r" == *'"chemin": "/lms/courses"'* && "$r" == *'"saisies": 1'* ]] || mauvais="$mauvais formations(${r:0:200})"
 	connecte_comme "$POT_A" "$(fidfh_fqdn formations)" alice@fidfh.org || mauvais="$mauvais formations(sans session)"
 	# chat et extranet : plus aucune saisie, la session Keycloak sert ; une session par site.
 	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn chat)/app" alice "$mdp")
@@ -139,7 +140,7 @@ t_A5() {
 # profils_frappe SITE : Role Profile d'alice sur un site Frappe, séparés par des
 # virgules (le nom du site est un argument du script, jamais dans son texte).
 profils_frappe() {
-	dans_vm_args "$(fidfh_ip frappe)" "$1" 2>/dev/null <<'PROFILS' | tr -d "[]' " | tr '\n' ',' || echo injoignable
+	dans_vm_args "$(fidfh_ip frappe)" "$1" 2>/dev/null <<'PROFILS' | tr -d "[]'" | tr '\n' ',' || echo injoignable
 cd /opt/fidfh/frappe || exit 1
 docker compose exec -T backend bench --site "$1" execute frappe.get_all --kwargs '{"doctype": "User Role Profile", "filters": {"parent": "alice@fidfh.org"}, "pluck": "role_profile"}' 2>/dev/null | tail -n 1
 PROFILS

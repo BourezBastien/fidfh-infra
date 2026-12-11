@@ -226,17 +226,15 @@ effacer_pots() { rm -f "$POT_A" "$POT_B"; }
 # l'administrateur passe par l'entrée standard du conteneur ; la session est
 # effacée ensuite. Dans les arguments, « @secret » prend la valeur d'une ligne
 # de l'entrée standard de la fonction (un mot de passe de compte de test), dans
-# l'ordre : ces lignes suivent le script sur l'entrée standard de SSH, où
-# « read » les prend (vu au rodage : le script parti seul, le mot de passe
-# lu était vide, et le compte de test gardait un mot de passe vide).
-# L'outil est appelé par son chemin : le shell non interactif du conteneur n'a
-# pas son dossier dans le PATH.
-kcadmin() {
-	local role=$1 lignes=""
-	shift
-	if [[ " $* " == *" @secret "* ]]; then lignes=$(cat); fi
-	{
-		cat <<'KC'
+# l'ordre.
+# Le script va à bash par un argument, et ces lignes seules par l'entrée
+# standard de SSH : envoyé par elle, un script ne peut rien y lire — son
+# « read » prend la ligne du script qui le suit (vu au rodage : le mot de passe
+# d'un compte de test lisait une ligne de commande, restait vide, et la ligne
+# du mot de passe s'exécutait comme une commande). Le texte du script ne porte
+# aucun secret. L'outil est appelé par son chemin : le shell non interactif du
+# conteneur n'a pas son dossier dans le PATH.
+FIDFH_KCADM=$(cat <<'KC'
 cd "/opt/fidfh/$1" || exit 1
 shift
 mdp=$(sed -n 's/^KEYCLOAK_ADMIN_PASSWORD=//p' .env | tail -n 1)
@@ -253,8 +251,14 @@ for argument in "$@"; do
 done
 printf '%s\n' "$mdp" | docker compose exec -T keycloak bash -c 'read -r mdp; trap "rm -f /tmp/kcadm.batterie" EXIT; kcadm=/opt/keycloak/bin/kcadm.sh; "$kcadm" config credentials --server http://127.0.0.1:8080 --realm master --user "$1" --password "$mdp" --config /tmp/kcadm.batterie >/dev/null 2>&1 || { echo "administration-refusee" >&2; exit 1; }; shift; "$kcadm" "$@" --config /tmp/kcadm.batterie' kcadm-batterie "$compte" "${args[@]}"
 KC
-		printf '%s' "$lignes"
-	} | dans_vm_args "$(fidfh_ip "$role")" "$(fidfh_stack "$role")" "$@"
+)
+kcadmin() {
+	local role=$1 lignes=""
+	shift
+	if [[ " $* " == *" @secret "* ]]; then lignes=$(cat); fi
+	# shellcheck disable=SC2154
+	printf '%s\n' "${lignes:-}" | "${SSH_VM[@]}" "bastien@$(fidfh_ip "$role")" \
+		"sudo -n bash -c $(printf '%q' "$FIDFH_KCADM") kcadm $(printf '%q ' "$(fidfh_stack "$role")" "$@")"
 }
 # identifiants : les identifiants (un par ligne) que rend une commande.
 identifiants() { grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | sort -u; }

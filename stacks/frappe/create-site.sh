@@ -177,10 +177,18 @@ SSO_REQUIRED_GROUPS=$(cfg_app SSO_REQUIRED_GROUPS "$APPLICATION" "")
 SSO_OPEN_PATHS=$(cfg_app SSO_OPEN_PATHS "$APPLICATION" "[]")
 SSO_ROLE_PROFILES_DEFS=$(cfg SSO_ROLE_PROFILES_DEFS "{}")
 SFU_URL=$(cfg SFU_URL "")
+# Invités sans compte sur la visio : 1 en zone publique (le lien d'une salle
+# suffit, avec son prénom), 0 en zone interne. C'est un réglage du site Suite
+# (Meet Settings, « allow_guest »), qui l'emporte sur celui de chaque salle à
+# sa création (suite/meet/api/meeting.py, v0.1.0) : laissé à sa valeur par
+# défaut — oui — il rendait l'API d'invitation ouverte à un visiteur, quand
+# bien même la page de la salle le renvoie vers Keycloak (vu au rodage).
+VISIO_INVITES=$(cfg VISIO_INVITES 1)
 
-for valeur in CLIENT DB_ROOT_SECRET ADMIN_SECRET SSO_ROLE_PROFILES SSO_REQUIRED_GROUPS SSO_OPEN_PATHS SSO_ROLE_PROFILES_DEFS SFU_URL; do
+for valeur in CLIENT DB_ROOT_SECRET ADMIN_SECRET SSO_ROLE_PROFILES SSO_REQUIRED_GROUPS SSO_OPEN_PATHS SSO_ROLE_PROFILES_DEFS SFU_URL VISIO_INVITES; do
 	check_plain "$valeur" "${!valeur}"
 done
+case "$VISIO_INVITES" in 0 | 1) ;; *) die "VISIO_INVITES vaut 0 ou 1 (lu : $VISIO_INVITES)" ;; esac
 [ -n "$DB_ROOT_SECRET" ] || die "DB_PASSWORD manquant (.env)"
 [ -n "$ADMIN_SECRET" ] || die "ADMIN_PASSWORD manquant (.env)"
 [ -n "$KEYCLOAK_CLIENT_ID" ] || die "KEYCLOAK_CLIENT_ID manquant (.env)"
@@ -368,18 +376,21 @@ if [ -n "$SSO_ROLE_PROFILES" ] && [ "$SSO_ROLE_PROFILES" != "{}" ]; then
 	done <<<"$profils"
 fi
 
-# --- 6. site Suite : le serveur SFU ------------------------------------------
+# --- 6. site Suite : le serveur SFU et les invités ----------------------------
 # stacks/suite/SUITE-MEET.md : deux clés du site, l'origine publique du SFU
 # (en https, sans chemin) et le secret qui signe les jetons des participants.
-# Le secret va de l'environnement au site sans s'afficher.
+# Le secret va de l'environnement au site sans s'afficher. Puis le réglage des
+# invités sans compte (VISIO_INVITES), remis à chaque passage.
 if [[ " ${APPS[*]} " == *" suite "* ]]; then
 	[ -n "$SFU_URL" ] || die "SFU_URL manque (.env) : un site Suite a besoin de son serveur SFU"
-	[ -n "${SFU_SECRET:-}" ] || die "SFU_SECRET manque : lancer d'abord « role.sh sfu », puis le rôle de cette pile"
-	dc exec -T -e SFU_SECRET -e SITE="$SITE" -e SFU_URL="$SFU_URL" backend bash -c '
+	[ -n "${SFU_SECRET:-}" ] || die "SFU_SECRET manque : lancer d abord « role.sh sfu », puis le rôle de cette pile"
+	dc exec -T -e SFU_SECRET -e SITE="$SITE" -e SFU_URL="$SFU_URL" -e INVITES="$VISIO_INVITES" backend bash -c '
 		bench --site "$SITE" set-config sfu_server_url "$SFU_URL" &&
 		bench --site "$SITE" set-config sfu_secret "$SFU_SECRET" &&
+		bench --site "$SITE" execute frappe.db.set_single_value --kwargs "{\"doctype\": \"Meet Settings\", \"fieldname\": \"allow_guest\", \"value\": $INVITES}" &&
+		bench --site "$SITE" execute frappe.db.commit &&
 		bench --site "$SITE" clear-cache' >/dev/null
-	echo "    serveur SFU : $SFU_URL"
+	echo "    serveur SFU : $SFU_URL ; invités sans compte : $([ "$VISIO_INVITES" = 1 ] && echo admis || echo exclus)"
 fi
 
 # --- 7. connexions sans Keycloak ----------------------------------------------

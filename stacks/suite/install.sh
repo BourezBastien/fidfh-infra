@@ -99,6 +99,9 @@ if [ "$INTERNE" = 1 ]; then
 	env_set SSO_REQUIRED_GROUPS_SUITE '["formations", "supervision"]'
 	sed -i '/^SSO_.*_VISIO=/d' .env
 	env_set SFU_URL "https://$(fidfh_fqdn sfu-interne)"
+	# Et aucun invité sans compte : le réglage du site Suite les exclut
+	# (create-site.sh, VISIO_INVITES), pas seulement la page de la salle.
+	env_set VISIO_INVITES 0
 	secret=${SSO_INTERNE_FRAPPE:-}
 	[ -n "$secret" ] || die "SSO_INTERNE_FRAPPE manque : lancer d'abord « role.sh vpn $FIDFH_ENV », puis « role.sh frappe-int »"
 else
@@ -113,6 +116,7 @@ else
 	env_set SSO_OPEN_PATHS_VISIO '["/meet"]'
 	sed -i '/^SSO_.*_SUITE=/d' .env
 	env_set SFU_URL "https://$(fidfh_fqdn sfu)"
+	env_set VISIO_INVITES 1
 	secret=${SSO_PUBLIC_FRAPPE:-}
 	[ -n "$secret" ] || die "SSO_PUBLIC_FRAPPE manque : lancer d'abord « role.sh keycloak $FIDFH_ENV », puis « role.sh frappe »"
 fi
