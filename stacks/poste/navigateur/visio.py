@@ -47,11 +47,18 @@ CREER = "/api/v2/method/suite.meet.api.meeting.create"
 ACCES = "/api/v2/method/suite.meet.api.meeting.check_meeting_access"
 INVITE = "/api/v2/method/suite.meet.api.meeting.join_meeting_as_guest"
 
-# Chromium : caméra et microphone factices, lecture automatique.
+# Chromium : caméra et microphone factices, lecture automatique. La dernière
+# option lève le contrôle « Local Network Access » (Chromium 142) : ce
+# navigateur joue une machine d'Internet sur un appareil de test, qui résout
+# les noms publics vers des adresses privées (les règles --host-resolver-rules
+# de la batterie) — un vrai navigateur d'Internet résout les mêmes noms vers
+# des adresses publiques et ne connaît pas ce blocage.
 LANCEMENT = [
 	"--use-fake-ui-for-media-stream",
 	"--use-fake-device-for-media-stream",
 	"--autoplay-policy=no-user-gesture-required",
+	"--disable-features=LocalNetworkAccessRestrictions,PrivateNetworkAccessRestrictions,"
+	"PrivateNetworkAccessRespectsRequests,BlockInsecurePrivateNetworkRequests",
 ]
 
 # Chaque connexion WebRTC créée par la page est gardée : ses statistiques
