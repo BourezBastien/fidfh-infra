@@ -1,0 +1,75 @@
+# Pile « poste » : un appareil inscrit au VPN, d'où la batterie éprouve le
+# réseau interne (tests I, tests/batterie/interne.sh). Machine de test
+# seulement — rôle « poste », stacks/common/lib.sh (fidfh_params) —, dans la
+# DMZ : elle joue un ordinateur extérieur à l'infrastructure, qui ne doit rien
+# atteindre de l'interne hors de son tunnel.
+# Paramètres : .env (modèle : .env.example), rempli par install.sh.
+#
+#   ./install.sh                        dans la VM, en root (via role.sh)
+#   ./check.sh                          contrôles, ne modifie rien
+#   docker compose logs -f client       inscription et connexion
+#
+# Le client NetBird officiel tourne en réseau de l'hôte, comme un client
+# installé sur un ordinateur : le tunnel (wt0) est celui de la VM, et les tests
+# s'y jouent depuis la VM. Il lui faut NET_ADMIN et le périphérique tun
+# (documentation NetBird, « Docker installation » : network_mode host, cap_add
+# NET_ADMIN, /dev/net/tun). Ses réglages viennent de l'environnement (NB_*),
+# que l'image donne à « netbird up » (client/cmd/root.go,
+# SetFlagsFromEnvVars, v0.85.0). Son état est dans /var/lib/netbird :
+# l'appareil garde son inscription d'un passage à l'autre.
+#
+# AUCUN PORT PUBLIÉ : ce client ne sert rien. Son WireGuard (UDP 51820) est
+# fermé par le pare-feu de la VM comme tout le reste de son entrée : il passe
+# par le relais du VPN, comme un appareil derrière une box.
+#
+# Les noms : le nom public du VPN mène au proxy de la DMZ (conf/hosts, écrit
+# par install.sh). Les noms internes sont résolus par le résolveur local de
+# NetBird (127.0.0.1:53), qui les envoie au résolveur de la pile « vpn » à
+# travers le tunnel. Le /etc/resolv.conf du conteneur est le sien — la VM garde
+# le sien — et NetBird l'écrit : il n'est pas monté.
+#
+# Ce que cette pile ne règle pas : les réseaux et les politiques NetBird
+# viennent de la pile « vpn » (setup-key.sh) ; la clé de mise en route des
+# appareils de test (« fidfh ») lui est apportée par role.sh seule.
+
+name: fidfh-poste
+
+x-durci: &durci
+  # Aucun conteneur ne gagne de privilège nouveau (binaire setuid, capacité de
+  # fichier) : no-new-privileges. Chaque service le reprend par « <<: *durci ».
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  client:
+    <<: *durci
+    # Image officielle de la publication v0.85.0 de netbirdio/netbird
+    # (2026-12-07), la même que le pair de routage de la pile « vpn ».
+    image: netbirdio/netbird:0.85.0
+    restart: unless-stopped
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      # Le service de gestion, joint par le proxy de la DMZ : le nom public y
+      # mène (conf/hosts, écrit par install.sh).
+      NB_MANAGEMENT_URL: https://${NETBIRD_DOMAIN:?NETBIRD_DOMAIN absent du .env}
+      # Clé de mise en route des appareils de test (install.sh la range dans
+      # le .env ; elle vient de la pile « vpn » par role.sh).
+      NB_SETUP_KEY: ${NETBIRD_SETUP_KEY:?NETBIRD_SETUP_KEY absent du .env}
+      NB_HOSTNAME: ${NETBIRD_HOSTNAME:?NETBIRD_HOSTNAME absent du .env}
+      # Le proxy de la DMZ sert un certificat de l'autorité locale tant que le
+      # jeton Cloudflare manque : le faisceau de confiance est apporté par role.sh.
+      SSL_CERT_FILE: /etc/ssl/certs/fidfh-ca-root.crt
+    volumes:
+      - client-netbird:/var/lib/netbird
+      - /opt/fidfh/common/ca-root.crt:/etc/ssl/certs/fidfh-ca-root.crt:ro
+      - ./conf/hosts:/etc/hosts:ro
+      # Le verrou d'iptables, partagé avec le démon Docker : leurs écritures ne
+      # se marchent pas dessus.
+      - /run/xtables.lock:/run/xtables.lock
+
+volumes:
+  client-netbird:

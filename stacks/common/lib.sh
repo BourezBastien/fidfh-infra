@@ -63,6 +63,11 @@ fidfh_params() {
 	frappe-int-test) echo "202 test-frappe-int vmbr1 10.10.0.202 4 6144 64" ;;
 	drupal-int-test) echo "203 test-drupal-int vmbr1 10.10.0.203 2 2048 12" ;;
 	monitoring-test) echo "204 test-monitoring vmbr1 10.10.0.204 2 2048 16" ;;
+	# Machine de test seulement : un appareil inscrit au VPN, d'où la batterie
+	# joue les tests du réseau interne (tests/batterie/interne.sh). En DMZ —
+	# c'est bien un appareil extérieur, qui ne doit rien atteindre de l'interne
+	# hors de son tunnel. Elle n'existe pas en production.
+	poste-test) echo "298 test-poste vmbr2 10.30.0.199 1 1024 8" ;;
 	proxy-prod) echo "110 dmz-proxy vmbr2 10.30.0.2 2 2048 8" ;;
 	keycloak-prod) echo "111 dmz-keycloak vmbr2 10.30.0.10 2 2048 8" ;;
 	frappe-prod) echo "112 dmz-frappe vmbr2 10.30.0.20 4 6144 64" ;;
@@ -175,6 +180,19 @@ fidfh_input_udp() {
 	case "$1" in
 	sfu) echo "40000-40003@0.0.0.0/0" ;;
 	frappe-int) echo "40000-40003@100.64.0.0/10 40000-40003@$(fidfh_ip vpn)/32" ;;
+	*) echo "" ;;
+	esac
+}
+
+# Rôle → route de retour vers les pairs du VPN, « plage via adresse » ; vide
+# ailleurs. Le pair de routage de la zone interne ne traduit pas les adresses
+# des pairs (NetBird, « masquerade » coupé : les applications voient le vrai
+# pair) ; une machine qui les sert doit donc savoir leur répondre, par le pair
+# de routage (documentation NetBird, « Routing peers » : sans traduction, il
+# faut une route de retour pour 100.64.0.0/10).
+fidfh_route_vpn() {
+	case "$1" in
+	frappe-int) echo "100.64.0.0/10 via $(fidfh_ip vpn)" ;;
 	*) echo "" ;;
 	esac
 }

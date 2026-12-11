@@ -10,8 +10,13 @@
 #   3. docker compose up -d ;
 #   4. attente des points de contrôle, puis réglage du realm par le service
 #      « keycloak-config » (configure-realm.sh) ;
-#   5. premiers contrôles ; secrets des clients SSO exportés pour les autres
-#      piles dans /opt/fidfh/.secrets-export.env.
+#   5. en test, et sans navigateur (compte de test, jeton-admin.py) : clés de
+#      mise en route, noms internes, réseaux et politiques (setup-key.sh). Le
+#      conteneur « routeur » y reçoit sa clé et devient le pair de routage de
+#      la zone interne ; il est attendu connecté ;
+#   6. premiers contrôles ; secrets des clients SSO exportés pour les autres
+#      piles dans /opt/fidfh/.secrets-export.env et, en test, la clé de mise
+#      en route des appareils de test, à la seule VM « poste ».
 #
 # S'arrête, avec un message, sur un jeton Cloudflare présent mais refusé : le
 # défi DNS-01 du certificat joker en dépend. Sans jeton, le certificat est émis
@@ -19,9 +24,10 @@
 # role.sh) ou du .env ; il n'est jamais affiché.
 #
 # Aucun secret à l'écran. Reste à faire ensuite, à la main, en production : la
-# première connexion d'un administrateur au tableau de bord NetBird, puis la clé
-# de mise en route et la résolution des noms internes (setup-key.sh). En
-# environnement de test, jeton-admin.py puis setup-key.sh le font ici.
+# première connexion d'un administrateur au tableau de bord NetBird, puis la
+# clé de mise en route, les réseaux et la résolution des noms internes
+# (setup-key.sh). En environnement de test, jeton-admin.py puis setup-key.sh le
+# font ici.
 
 set -euo pipefail
 . /opt/fidfh/common/lib.sh
@@ -31,7 +37,7 @@ command -v docker >/dev/null || die "docker est requis dans la VM"
 command -v openssl >/dev/null || die "openssl est requis pour tirer les secrets au hasard"
 command -v curl >/dev/null || die "curl est requis"
 [ -d /opt/fidfh ] || die "/opt/fidfh absent : la pile n'est pas à sa place"
-for fichier in .env.example compose.yaml Caddyfile Corefile management.json.tmpl configure-realm.sh setup-key.sh; do
+for fichier in .env.example compose.yaml Caddyfile Corefile management.json.tmpl configure-realm.sh api.sh setup-key.sh; do
 	[ -f "$fichier" ] || die "$fichier introuvable dans $(pwd)"
 done
 
@@ -98,6 +104,9 @@ env_set FIDFH_IP_DMZ "$FIDFH_IP_DMZ"
 DMZ_PROXY_IP=$(fidfh_ip proxy)
 env_set DMZ_PROXY_IP "$DMZ_PROXY_IP"
 NETBIRD_DOMAIN=$(env_get NETBIRD_DOMAIN)
+# Le nom du pair de routage dans NetBird : le conteneur « routeur » (compose.yaml).
+NETBIRD_ROUTEUR_NOM="${FIDFH_PREFIX}fidfh-routeur"
+env_set NETBIRD_ROUTEUR_NOM "$NETBIRD_ROUTEUR_NOM"
 
 # Keycloak : émetteur des jetons et adresses dont il faut qu'il se voie.
 env_set KC_HOSTNAME "https://${NETBIRD_DOMAIN}/auth"
@@ -175,7 +184,23 @@ else
 	echo "  certificat des noms internes : autorité locale (jeton Cloudflare absent)"
 fi
 unset CF_API_TOKEN
-ok "paramètres écrits dans .env"
+
+# Le conteneur « routeur » (pair de routage du VPN) a son fichier hosts et son
+# résolveur, montés par compose.yaml : le nom public du VPN y mène au proxy de
+# la DMZ — le trajet de tous les pairs, en TLS —, sans dépendre d'un retour NAT
+# ni d'un résolveur public ; le STUN de NetBird va à deux résolveurs publics.
+mkdir -p conf/routeur
+printf '127.0.0.1 localhost\n::1 localhost\n%s %s\n' "$DMZ_PROXY_IP" "$NETBIRD_DOMAIN" > conf/routeur/hosts
+printf 'nameserver 1.1.1.1\nnameserver 9.9.9.9\noptions timeout:2 attempts:2\n' > conf/routeur/resolv.conf
+# Le routeur a besoin du périphérique tun et partage avec le démon Docker le
+# verrou d'iptables : ils écrivent tous deux dans les mêmes chaînes. Docker
+# allume le transfert IP de la VM, dont le routeur a besoin : contrôlé, pas supposé.
+modprobe tun 2>/dev/null || true
+echo tun > /etc/modules-load.d/fidfh-tun.conf
+[ -e /run/xtables.lock ] || : > /run/xtables.lock
+[ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ] ||
+	die "la VM ne transfère pas les paquets (net.ipv4.ip_forward vaut 0) : le démon Docker ne l a pas allumé"
+ok "paramètres écrits dans .env ; fichiers du routeur écrits (conf/routeur)"
 
 etape "Secrets"
 # Tirés au hasard s'ils manquent, conservés sinon. Rien n'est affiché.
@@ -263,6 +288,37 @@ if [ "$FIDFH_ENV" = "test" ]; then
 	unset jeton
 fi
 
+# Le pair de routage : inscrit par sa clé, il doit être connecté aux trois
+# services (gestion, signal, relais). Sans clé — en production, avant le geste
+# de l'administrateur —, il attend : rien n'est contrôlé, c'est dit.
+# routeur_pret : la sortie JSON de « netbird status », dans le conteneur, dit
+# ses trois services connectés.
+routeur_pret() {
+	docker compose exec -T routeur netbird status --json 2>/dev/null </dev/null | python3 -c '
+import json, sys
+try:
+	d = json.load(sys.stdin)
+except ValueError:
+	sys.exit(1)
+sys.exit(0 if all(d.get(k, {}).get("connected") is True for k in ("Management", "Signal", "Relay")) else 1)
+'
+}
+if [ -n "$(env_get NETBIRD_ROUTEUR_KEY)" ]; then
+	etape "Pair de routage (conteneur « routeur ») : connexion"
+	n=0
+	until routeur_pret; do
+		n=$((n + 1))
+		if [ "$n" -ge 24 ]; then
+			docker compose logs --tail 30 routeur >&2 || true
+			die "le pair de routage n est pas connecté après 120 s (docker compose logs routeur)"
+		fi
+		sleep 5
+	done
+	ok "pair de routage connecté (gestion, signal, relais) : ${NETBIRD_ROUTEUR_NOM}"
+else
+	echo "  pair de routage sans clé de mise en route : il attend (setup-key.sh)"
+fi
+
 etape "Contrôles"
 # Attendre que chaque service réponde derrière le Caddy, puis comparer le code.
 delai=0
@@ -321,17 +377,34 @@ etape "Secrets partagés"
 )
 chmod 600 /opt/fidfh/.secrets-export.env
 ok "4 secrets de clients exportés vers /opt/fidfh/.secrets-export.env (0600)"
+# En test, la clé de mise en route « fidfh » part à la seule VM « poste » —
+# l'appareil de test de la batterie —, par un fichier à part que role.sh ne lui
+# apporte qu'à elle : une machine de la DMZ n'a pas à s'inscrire au VPN. En
+# production, les appareils s'inscrivent eux-mêmes (ou par leur propre clé).
+pour_poste=/opt/fidfh/.secrets-export-pour-poste.env
+if [ "$FIDFH_ENV" = "test" ]; then
+	(
+		umask 077
+		printf 'NETBIRD_SETUP_KEY=%s\n' "$(env_get NETBIRD_SETUP_KEY)" > "$pour_poste.nouveau"
+	)
+	chmod 600 "$pour_poste.nouveau"
+	mv -f "$pour_poste.nouveau" "$pour_poste"
+	echo "  clé de mise en route des appareils de test : exportée pour la seule VM « poste » ($pour_poste, 0600)"
+else
+	rm -f "$pour_poste"
+fi
 
 ok "pile « vpn » installée : https://${NETBIRD_DOMAIN}"
 if [ "$FIDFH_ENV" = "test" ]; then
-	echo "Clé de mise en route et résolution des noms internes : réglées avec le compte de test (jeton-admin.py, setup-key.sh)."
+	echo "Clés de mise en route, réseaux et résolution des noms internes : réglés avec le compte de test (jeton-admin.py, setup-key.sh)."
 else
 	echo "Ensuite, à la main :"
 	echo "  1. Ouvrir https://${NETBIRD_DOMAIN} et connecter un administrateur : le premier"
 	echo "     utilisateur devient administrateur du domaine NetBird."
 	echo "  2. Tableau de bord → Settings → Personal access tokens → en créer un (1 jour)."
 	echo "  3. NETBIRD_PAT=<jeton> ${PWD}/setup-key.sh   (ou setup-key.sh : il le demande)"
-	echo "     → clé de mise en route dans .env (NETBIRD_SETUP_KEY), résolution des noms internes."
+	echo "     → clé du routeur, réseaux et politiques, résolution des noms internes ; puis"
+	echo "     relancer install.sh : le pair de routage est attendu connecté."
 fi
 echo "  Contrôles complets : ${PWD}/check.sh"
 fidfh_resume

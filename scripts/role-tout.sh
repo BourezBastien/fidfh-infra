@@ -28,6 +28,12 @@ ARRIERE=${2:-}
 
 REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ORDRE=(keycloak proxy sfu frappe drupal vpn frappe-int drupal-int monitoring)
+# La machine de test du VPN — un appareil inscrit, pour la batterie — vient en
+# dernier : elle lit la clé de mise en route que la pile « vpn » exporte pour
+# elle. Elle n'existe qu'en test.
+if [ "$ENV" = test ]; then
+	ORDRE+=(poste)
+fi
 
 if [ "$ARRIERE" = "--arriere-plan" ]; then
 	mkdir -p /root/fidfh/logs

@@ -246,6 +246,63 @@ services:
       NGINX_SSL_PORT: "443"
       LETSENCRYPT_DOMAIN: none
 
+  # --- Pair de routage : l'entrée de la zone interne par le VPN -------------------
+  # Le client NetBird officiel, dans le réseau de la VM : il crée l'interface
+  # wt0 et route vers les ressources des réseaux « fidfh-zone-interne » et
+  # « fidfh-hote » (setup-key.sh). Documentation NetBird, « Docker installation » :
+  # réseau de l'hôte, NET_ADMIN, /dev/net/tun, état dans /var/lib/netbird. Ses
+  # réglages viennent de l'environnement (NB_*), que l'image donne à « netbird
+  # up » (client/cmd/root.go, SetFlagsFromEnvVars, v0.85.0). Aucun port publié :
+  # son WireGuard n'est pas joignable de l'extérieur (le pare-feu de la VM le
+  # ferme), les pairs passent par le relais.
+  routeur:
+    <<: *durci
+    image: netbirdio/netbird:0.85.0
+    restart: unless-stopped
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    # Sans clé de mise en route (première passe en production, avant le geste
+    # de l'administrateur), le point d'entrée de l'image s'arrête : « netbird
+    # up » voudrait une connexion interactive, impossible ici, et le conteneur
+    # repartirait sans fin. Le démon seul attend alors, et la pile est
+    # relancée avec sa clé (setup-key.sh, puis install.sh). « $$ » : la
+    # variable est lue par le shell du conteneur, pas par Compose.
+    entrypoint:
+      - /bin/bash
+      - -c
+      - >-
+        if [ -n "$${NB_SETUP_KEY}" ]; then exec /usr/local/bin/netbird-entrypoint.sh; fi;
+        echo "clé de mise en route absente : le pair de routage attend (setup-key.sh)";
+        exec netbird service run
+    environment:
+      # Le service de gestion, joint par le proxy de la DMZ : le nom public mène
+      # à son adresse (conf/routeur/hosts, écrit par install.sh).
+      NB_MANAGEMENT_URL: https://${NETBIRD_DOMAIN}
+      # Clé de mise en route propre au routeur (setup-key.sh). Vide à la première
+      # passe : le client ne s'inscrit pas, install.sh relance la pile ensuite.
+      NB_SETUP_KEY: ${NETBIRD_ROUTEUR_KEY:-}
+      NB_HOSTNAME: ${NETBIRD_ROUTEUR_NOM:?NETBIRD_ROUTEUR_NOM absent du .env}
+      # Pas de DNS géré par NetBird sur cette VM : son résolveur (CoreDNS) sert
+      # les noms internes aux pairs, et la VM garde son /etc/resolv.conf.
+      NB_DISABLE_DNS: "true"
+      # Le proxy de la DMZ sert un certificat de l'autorité locale tant que le
+      # jeton Cloudflare manque : le faisceau de confiance est apporté par role.sh.
+      SSL_CERT_FILE: /etc/ssl/certs/fidfh-ca-root.crt
+    volumes:
+      - routeur-netbird:/var/lib/netbird
+      - /opt/fidfh/common/ca-root.crt:/etc/ssl/certs/fidfh-ca-root.crt:ro
+      # Son fichier hosts et son résolveur : le nom public du VPN mène au proxy
+      # de la DMZ ; le reste des noms (le STUN de NetBird) va à deux résolveurs
+      # publics.
+      - ./conf/routeur/hosts:/etc/hosts:ro
+      - ./conf/routeur/resolv.conf:/etc/resolv.conf:ro
+      # Le verrou d'iptables, partagé avec le démon Docker : leurs écritures ne
+      # se marchent pas dessus.
+      - /run/xtables.lock:/run/xtables.lock
+
   # --- Résolveur des noms internes -------------------------------------------
   dns:
     <<: *durci
@@ -340,6 +397,7 @@ services:
 volumes:
   keycloak-db:
   netbird-management:
+  routeur-netbird:
   caddy_data:
   caddy_config:
 

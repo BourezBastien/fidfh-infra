@@ -8,6 +8,8 @@
 #   FIDFH_INPUT_TCP="9100@10.10.0.204/32" \
 #   FIDFH_INPUT_UDP="40000-40003@0.0.0.0/0" \
 #   FIDFH_DOCKER_SOURCES="8080@10.30.0.101/32" \
+#   FIDFH_VPN_ROUTEUR=1 \
+#   FIDFH_ROUTE_VPN="100.64.0.0/10 via 10.10.0.201" \
 #       bash vm-hardening.sh
 #
 #   FIDFH_SSH_FROM       sources autorisées en SSH (défaut : la passerelle de
@@ -18,6 +20,11 @@
 #   FIDFH_DOCKER_SOURCES ports publiés par Docker et leurs seules sources.
 #                        Vide : aucun port publié n'est joignable de l'extérieur.
 #                        « * » : tous publics, par conception (proxy, SFU, VPN).
+#   FIDFH_VPN_ROUTEUR    « 1 » sur la VM du VPN : le pair de routage NetBird y
+#                        vit (réseau de l'hôte) ; son pare-feu y admet le tunnel.
+#   FIDFH_ROUTE_VPN      « plage via adresse » : route de retour vers les pairs
+#                        du VPN, sur la seule machine qu'ils servent sans
+#                        traduction d'adresses ; vide ailleurs.
 #
 # Applique : nftables (table fidfh : entrée en refus par défaut, ports publiés
 # par Docker réservés à leurs sources, la VM ne route que ses conteneurs, sans
@@ -37,15 +44,23 @@ export DEBIAN_FRONTEND=noninteractive
 die() { echo "erreur : $*" >&2; exit 1; }
 etape() { echo "== $*"; }
 
-IP=$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+# Le tunnel du VPN (wt0 : adresse NetBird, portée globale) n'est pas une carte
+# de la VM : elle n'en fournit ni la passerelle ni les réseaux.
+IP=$(ip -4 -o addr show scope global | awk '$2 !~ /^wt/ {print $4}' | cut -d/ -f1 | head -n 1)
 GATEWAY="${IP%.*}.1"
 SSH_FROM=${FIDFH_SSH_FROM:-"$GATEWAY/32"}
 INPUT_TCP=${FIDFH_INPUT_TCP:-}
 INPUT_UDP=${FIDFH_INPUT_UDP:-}
 DOCKER_SOURCES=${FIDFH_DOCKER_SOURCES:-}
+VPN_ROUTEUR=${FIDFH_VPN_ROUTEUR:-}
+ROUTE_VPN=${FIDFH_ROUTE_VPN:-}
 
 # Une source se écrit « adresse/masque » ; un port « 8080 » ou « 40000-40003 ».
 SOURCE_RX='^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$'
+# Une route de retour vers le VPN : « plage via adresse ».
+ROUTE_RX='^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2} via [0-9]{1,3}(\.[0-9]{1,3}){3}$'
+case "$VPN_ROUTEUR" in 1 | "") ;; *) die "FIDFH_VPN_ROUTEUR vaut 1 ou reste vide (lu : $VPN_ROUTEUR)" ;; esac
+[[ -z "$ROUTE_VPN" || $ROUTE_VPN =~ $ROUTE_RX ]] || die "route VPN invalide (attendu « plage via adresse ») : $ROUTE_VPN"
 for source in $SSH_FROM; do
 	[[ $source =~ $SOURCE_RX ]] || die "source SSH invalide (attendu adresse/masque) : $source"
 done
@@ -128,6 +143,11 @@ etape "nftables : table fidfh (entrée en refus par défaut, la VM ne route que 
 #                     adresse de conteneur ;
 #   filtre_publies  : les ports publiés par Docker (trafic translaté), réservés
 #                     à leurs sources.
+# Sur la VM du VPN, le tunnel NetBird (wt0) est admis en premier, en entrée et
+# en transit : ce que ses pairs peuvent atteindre, les politiques NetBird le
+# décident (sa propre table, à ces mêmes crochets : ce qu'elle refuse est
+# perdu). NetBird insère la même règle dans ces chaînes ; elle figure aussi
+# ici pour qu'un rechargement de la table ne la fasse pas disparaître.
 # Les trois premières lignes rendent le fichier rejouable sans doublon : la
 # table est vidée puis reconstruite en une seule transaction.
 table inet fidfh
@@ -141,6 +161,9 @@ table inet fidfh {
 		icmp type echo-request accept
 		icmpv6 type { nd-neighbor-solicit, nd-router-advert, nd-neighbor-advert } accept
 CONF
+if [ "$VPN_ROUTEUR" = 1 ]; then
+	echo '		iifname "wt0" accept'
+fi
 	for source in $SSH_FROM; do
 		echo "		ip saddr $source tcp dport 22 accept"
 	done
@@ -156,14 +179,20 @@ CONF
 		type filter hook forward priority filter; policy drop;
 		ct state established,related accept
 		ct state invalid drop
+CONF
+	if [ "$VPN_ROUTEUR" = 1 ]; then
+		echo '		iifname "wt0" accept'
+	fi
+	cat <<'CONF'
 		iifname != "docker0" iifname != "br-*" ct status & dnat == 0 drop
 CONF
 	# Plusieurs cartes (la VM du VPN) : ce qui entre par une carte ne rejoint
 	# que les ports publiés sur une adresse de son réseau. Sans cette règle, un
 	# voisin de la DMZ atteignait l'écouteur interne de la VM du VPN en prenant
 	# son adresse DMZ pour routeur (vu le 2026-12-10) : le trafic restait sur le
-	# pont, sous la règle de l'hôte qui sépare les zones.
-	cartes=$(ip -o -4 addr show scope global | awk '$2 !~ /^(docker0|br-|veth)/ { print $2 }')
+	# pont, sous la règle de l'hôte qui sépare les zones. Le tunnel (wt0) est
+	# admis plus haut : il n'est pas une carte du domaine.
+	cartes=$(ip -o -4 addr show scope global | awk '$2 !~ /^(docker0|br-|veth|wt)/ { print $2 }')
 	for carte in $cartes; do
 		reseau=$(ip -o -4 route show dev "$carte" | awk '$1 ~ /\// { print $1; exit }')
 		[ -n "$reseau" ] || die "réseau de la carte $carte introuvable"
@@ -214,9 +243,53 @@ else
 fi
 systemctl enable nftables >/dev/null 2>&1 || true
 nft list table inet fidfh >/dev/null || die "la table fidfh n'est pas chargée"
+if [ "$VPN_ROUTEUR" = 1 ]; then
+	tunnels=$(/usr/bin/grep -c 'iifname "wt0" accept' <<< "$(nft list table inet fidfh)" || true)
+	[ "${tunnels:-0}" -ge 2 ] || die "le tunnel du VPN n est pas admis dans les chaînes entree et publies (${tunnels:-0} règle(s))"
+fi
 echo "  table fidfh chargée : SSH depuis ${SSH_FROM} ; ports publiés : $(
 	[ "$DOCKER_SOURCES" = "*" ] && echo "publics" || { [ -n "$DOCKER_SOURCES" ] && echo "réservés à leurs sources" || echo "aucun joignable"; }
-)"
+)$([ "$VPN_ROUTEUR" = 1 ] && echo " ; tunnel du VPN admis (ce que ses politiques laissent passer)" || true)"
+
+if [ -n "$ROUTE_VPN" ]; then
+	etape "Route de retour vers les pairs du VPN (${ROUTE_VPN})"
+	# Une machine que les pairs du VPN atteignent sans traduction d'adresses
+	# doit savoir leur répondre, par le pair de routage (documentation
+	# NetBird, « Routing traffic to private networks » : sans « masquerade »,
+	# la destination a besoin d'une route de retour pour 100.64.0.0/10). Un
+	# service à un seul passage : la route est posée au démarrage de la VM et
+	# à chaque passage ; « on-failure » est admis pour ce type et ne rejoue
+	# qu'un échec (systemd.service, « Restart= »).
+	cat > /etc/systemd/system/fidfh-route-vpn.service <<CONF
+[Unit]
+Description=FIDFH : route de retour vers les pairs du VPN
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/ip route replace ${ROUTE_VPN}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+CONF
+	systemctl daemon-reload
+	systemctl enable fidfh-route-vpn.service >/dev/null 2>&1
+	systemctl restart fidfh-route-vpn.service
+	ip -4 route show | /usr/bin/grep -F "$ROUTE_VPN" >/dev/null ||
+		die "route de retour vers le VPN absente : ${ROUTE_VPN}"
+	echo "  en place : ${ROUTE_VPN} (service fidfh-route-vpn)"
+else
+	# Aucune route attendue ici : un service d'un passage précédent est retiré.
+	if [ -f /etc/systemd/system/fidfh-route-vpn.service ]; then
+		systemctl disable --now fidfh-route-vpn.service >/dev/null 2>&1 || true
+		rm -f /etc/systemd/system/fidfh-route-vpn.service
+		systemctl daemon-reload
+	fi
+fi
 
 etape "sshd : clés seulement (/etc/ssh/sshd_config.d/60-fidfh.conf)"
 cat > /etc/ssh/sshd_config.d/60-fidfh.conf <<'CONF'

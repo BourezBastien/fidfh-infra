@@ -5,6 +5,8 @@
 #   scripts/role.sh <rôle> [test|prod] [--arriere-plan]
 #
 # Rôles : proxy keycloak frappe drupal sfu vpn frappe-int drupal-int monitoring
+# et, en test seulement, « poste » : un appareil inscrit au VPN, d'où la
+# batterie éprouve le réseau interne (stacks/poste).
 #
 # Fait, dans l'ordre : crée la VM si elle manque (fabrique : Debian 13 chiffré,
 # Clevis vers le Tang de l'hôte, cloud-init), attend SSH, durcit la VM
@@ -160,6 +162,7 @@ vpn) ordre=30 ;;
 frappe | drupal | sfu) ordre=40 ;;
 frappe-int | drupal-int) ordre=50 ;;
 monitoring) ordre=60 ;;
+poste) ordre=70 ;;
 esac
 if [ "$(qm config "$VMID" | awk '$1 == "onboot:" { print $2 }')" != 1 ]; then
 	etape "Démarrage automatique activé (ordre $ordre) : la VM revient après un redémarrage de l'hôte"
@@ -187,9 +190,14 @@ admin_ip=$(grep -E '^(\|[a-f0-9]+ +)?IN ACCEPT -source [0-9.]+/32 -p tcp -dport 
 	awk '{print $4}' | grep -v '^10\.' | head -n 1 || true)
 admin_ip=${admin_ip%/32}
 blancs_crowdsec="$(fidfh_ip vpn) $(fidfh_ip vpn-dmz) $(fidfh_ip monitoring)${admin_ip:+ $admin_ip}"
+# La VM du VPN est le pair de routage NetBird de la zone interne : son pare-feu
+# admet le tunnel. Une machine que les pairs du VPN servent sans traduction
+# d'adresses reçoit la route de retour vers eux (fidfh_route_vpn).
+route_vpn=$(fidfh_route_vpn "$ROLE")
 vm_ssh "env FIDFH_SSH_FROM='$(fidfh_ssh_from "$ROLE")' FIDFH_INPUT_TCP='$(fidfh_input_tcp "$ROLE")' \
 	FIDFH_INPUT_UDP='$(fidfh_input_udp "$ROLE")' FIDFH_DOCKER_SOURCES='$DOCKER_SOURCES' \
-	FIDFH_CROWDSEC_BLANCS='$blancs_crowdsec' bash -s" \
+	FIDFH_CROWDSEC_BLANCS='$blancs_crowdsec' \
+	FIDFH_VPN_ROUTEUR='$([ "$ROLE" = vpn ] && echo 1 || true)' FIDFH_ROUTE_VPN='$route_vpn' bash -s" \
 	<"$REPO_DIR/scripts/vm-hardening.sh"
 echo "  pare-feu, sshd par clé, fail2ban, CrowdSec, node_exporter : appliqués"
 
@@ -211,6 +219,12 @@ for fichier in "$SECRETS_DIR"/*.env; do
 	case "$fichier" in
 	*/cloudflare.env)
 		case "$ROLE" in proxy | vpn) ;; *) continue ;; esac
+		;;
+	*/pour-*.env)
+		# Un secret destiné à une seule machine (« pour-<rôle>.env ») ne lui va
+		# qu'à elle : la clé de mise en route du VPN va à la VM « poste », et à
+		# aucune machine de la DMZ ni de l'interne.
+		[ "$fichier" = "$SECRETS_DIR/pour-$ROLE.env" ] || continue
 		;;
 	esac
 	secrets_a_apporter+=("$fichier")
@@ -308,6 +322,25 @@ if vm_ssh "test -f /opt/fidfh/.secrets-export.env"; then
 	chmod 600 "$SECRETS_DIR/$ROLE.env.nouveau"
 	mv -f "$SECRETS_DIR/$ROLE.env.nouveau" "$SECRETS_DIR/$ROLE.env"
 	echo "  secrets partagés déclarés par $ROLE : rapportés sur l'hôte ($SECRETS_DIR/$ROLE.env)"
+fi
+# Un secret destiné à une seule machine suit le même chemin, à part : la pile
+# l'écrit dans /opt/fidfh/.secrets-export-pour-<rôle>.env, l'hôte le range sous
+# « pour-<rôle>.env », et l'étape 4 ne l'apporte qu'à cette machine. Seul le
+# rôle qui le déclare le gère : la clé de mise en route du VPN, née dans la
+# pile « vpn », va ainsi à la seule VM « poste » — et le fichier est retiré de
+# l'hôte quand la pile ne le déclare plus.
+if [ "$ROLE" = vpn ]; then
+	pour="$SECRETS_DIR/pour-poste.env"
+	if vm_ssh "test -f /opt/fidfh/.secrets-export-pour-poste.env"; then
+		mkdir -p "$(dirname "$SECRETS_DIR")" "$SECRETS_DIR"
+		chmod 700 "$(dirname "$SECRETS_DIR")" "$SECRETS_DIR"
+		vm_ssh "cat /opt/fidfh/.secrets-export-pour-poste.env" > "$pour.nouveau"
+		chmod 600 "$pour.nouveau"
+		mv -f "$pour.nouveau" "$pour"
+		echo "  clé de mise en route des appareils de test : rapportée sur l'hôte ($pour), pour la seule VM « poste »"
+	else
+		rm -f "$pour"
+	fi
 fi
 
 etape "Terminé : $NAME ($VMID, $IP) — $(fidfh_apps "$ROLE")"

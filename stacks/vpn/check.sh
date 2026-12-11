@@ -12,7 +12,14 @@
 #      le trajet que suivent un navigateur et le service de gestion NetBird ;
 #   4. les noms internes : joker *.fidfh.org servi sur l'adresse interne seule,
 #      journal de Caddy, et résolution par le résolveur de la pile ;
-#   5. ce qui ne doit PAS répondre, et les fichiers de secrets.
+#   5. le pair de routage du VPN (conteneur « routeur ») : connecté à ses trois
+#      services, tunnel monté, admis par le pare-feu de la VM, transfert IP ;
+#   6. ce qui ne doit PAS répondre, et les fichiers de secrets.
+#
+# Ce qu'une autre machine décide n'est pas contrôlé ici : ce que le pare-feu de
+# l'hôte laisse entrer, et ce que les politiques NetBird laissent passer aux
+# pairs. La batterie l'éprouve depuis un appareil inscrit (tests I,
+# tests/batterie/interne.sh).
 
 set -euo pipefail
 . /opt/fidfh/common/lib.sh
@@ -112,6 +119,16 @@ conteneur signal "running sans"
 conteneur relay "running sans"
 conteneur dashboard "running sans"
 conteneur dns "running sans"
+# Le pair de routage : sans clé de mise en route (en production, avant le geste
+# de l'administrateur), il est signalé sans être compté — le reste de la pile
+# est alors contrôlé, et role.sh rapporte ses secrets ; avec sa clé, il doit
+# tourner et être connecté (section 5).
+CLE_ROUTEUR=$(env_get NETBIRD_ROUTEUR_KEY)
+if [ -z "$CLE_ROUTEUR" ]; then
+	avertissement "pair de routage sans clé de mise en route (NETBIRD_ROUTEUR_KEY) : setup-key.sh reste à faire ; le VPN ne route rien."
+else
+	conteneur routeur "running sans"
+fi
 
 echo "== 2. Écouteur du nom public, en direct (${FIDFH_IP_DMZ}:8080)"
 # La racine du serveur n'est pas une page : depuis la version 24, la page
@@ -290,7 +307,38 @@ done
 # publiquement, avant même que son tunnel existe.
 controle_dns "résolveur : ${NETBIRD_DOMAIN} n'y est pas (nom public)" "$FIDFH_IP" "$NETBIRD_DOMAIN" ""
 
-echo "== 5. Ce qui ne doit pas répondre, et fichiers de secrets"
+if [ -n "$CLE_ROUTEUR" ]; then
+	echo "== 5. Pair de routage (conteneur « routeur »)"
+	# « netbird status », en JSON : ses trois services sont-ils connectés ?
+	services=$(docker compose exec -T routeur netbird status --json 2>/dev/null </dev/null | python3 -c '
+import json, sys
+try:
+	d = json.load(sys.stdin)
+except ValueError:
+	print("illisible"); sys.exit()
+print(" ".join("oui" if d.get(k, {}).get("connected") is True else "non" for k in ("Management", "Signal", "Relay")))
+' 2>/dev/null || echo "sans-réponse")
+	controle "pair de routage : gestion, signal, relais connectés" "oui oui oui" "$services"
+	# Le tunnel existe dans la VM (réseau de l'hôte) : le pair a son adresse.
+	tunnel=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{print $4}' | head -n 1)
+	if [[ $tunnel =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]; then
+		ok "tunnel monté dans la VM : ${tunnel} sur wt0"
+	else
+		ko "tunnel wt0 sans adresse NetBird (lu : ${tunnel:-aucune})"
+	fi
+	# Le pare-feu de la VM admet le tunnel, en entrée et en transit. NetBird
+	# insère la même règle de son côté dans ces chaînes ; l'une au moins doit
+	# être là, y compris après un rechargement de la table. Ce qui est admis
+	# ensuite, ses politiques le décident (sa propre table, au même crochet).
+	for chaine in entree publies; do
+		lu=$(nft list chain inet fidfh "$chaine" 2>/dev/null | /usr/bin/grep -c 'iifname "wt0" accept' || true)
+		controle "pare-feu : le tunnel admis dans la chaîne ${chaine}" "oui" "$([ "${lu:-0}" -ge 1 ] && echo oui || echo non)"
+	done
+	controle "la VM transfère les paquets (net.ipv4.ip_forward)" "1" "$(cat /proc/sys/net/ipv4/ip_forward)"
+	unset CLE_ROUTEUR
+fi
+
+echo "== 6. Ce qui ne doit pas répondre, et fichiers de secrets"
 controle "pas de TLS sur l'adresse DMZ (443 fermé : ${FIDFH_IP_DMZ})" "000" \
 	"$(curl -s -o /dev/null -m 5 -w '%{http_code}' "https://${FIDFH_IP_DMZ}/" || true)"
 controle "écouteur du nom public absent de l'adresse interne (${FIDFH_IP}:8080)" "000" \
@@ -303,6 +351,19 @@ if [ -f /opt/fidfh/.secrets-export.env ]; then
 		"$(/usr/bin/grep -c '^SSO_INTERNE_[A-Z]*=' /opt/fidfh/.secrets-export.env || true)"
 else
 	ko "fichier des secrets exportés absent (/opt/fidfh/.secrets-export.env)"
+fi
+# La clé de mise en route des appareils de test va à la seule VM « poste », par
+# un fichier à part : jamais dans le fichier commun, que chaque VM reçoit.
+pour_poste=/opt/fidfh/.secrets-export-pour-poste.env
+if [ "$FIDFH_ENV" = test ]; then
+	controle "clé des appareils de test : exportée à part, pour la VM « poste » (droits, lignes)" "600 1" \
+		"$(stat -c '%a' "$pour_poste" 2>/dev/null || echo absent) $(/usr/bin/grep -c '^NETBIRD_SETUP_KEY=.\+' "$pour_poste" 2>/dev/null || true)"
+else
+	if [ -e "$pour_poste" ]; then
+		ko "clé d appareil de test exportée hors test ($pour_poste)"
+	else
+		ok "aucune clé d appareil de test exportée hors test"
+	fi
 fi
 
 fidfh_resume

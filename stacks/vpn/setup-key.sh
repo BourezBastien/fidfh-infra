@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 #
-# NetBird après la première connexion : clé de mise en route des postes, et
-# résolution des noms internes. Exécuté en root DANS la VM (même répertoire
-# qu'install.sh), une fois qu'un administrateur s'est connecté au tableau de
-# bord NetBird : le premier utilisateur connecté crée le domaine NetBird, et
-# seule une personne connectée peut créer le jeton qui appelle son API ensuite.
+# NetBird après la première connexion : clés de mise en route, résolution des
+# noms internes, réseau de la zone interne et politiques. Exécuté en root DANS
+# la VM (même répertoire qu'install.sh), une fois qu'un administrateur s'est
+# connecté au tableau de bord NetBird : le premier utilisateur connecté crée le
+# domaine NetBird, et seule une personne connectée peut créer le jeton qui
+# appelle son API ensuite.
 #
 # La marche la plus courte (trois clics) :
 #   1. https://<nom public de la VM> : se connecter (le compte devient
@@ -13,34 +14,47 @@
 #   3. dans la VM :  NETBIRD_PAT=<jeton> ./setup-key.sh
 #
 #      ./setup-key.sh                   le jeton est demandé, saisie masquée
-#      ./setup-key.sh --nouvelle-cle    une nouvelle clé malgré celle du .env
+#      ./setup-key.sh --nouvelle-cle    une autre clé pour le routeur
 #
-# Ce qu'il fait :
-#   - clé de mise en route réutilisable « fidfh » (30 jours) → .env, variable
-#     NETBIRD_SETUP_KEY. Le tableau de bord ne montre une clé qu'à sa création :
-#     elle est donc lue ici, jamais affichée. Pour la lire :
-#       /usr/bin/grep '^NETBIRD_SETUP_KEY=' .env
+# Ce qu'il fait (tout est remis aux valeurs attendues à chaque passage) :
+#   - groupe « fidfh-routeurs » : le pair de routage de la zone interne — le
+#     conteneur « routeur » de cette VM, inscrit par sa clé de mise en route ;
+#   - clés de mise en route réutilisables → .env, jamais affichées. Pour la
+#     lire : /usr/bin/grep '^NETBIRD_SETUP_KEY=' .env
+#       « fidfh-routeur » (un an, groupe fidfh-routeurs) → NETBIRD_ROUTEUR_KEY
+#       « fidfh » (30 jours, les appareils de test)       → NETBIRD_SETUP_KEY
+#     Le tableau de bord ne montre une clé qu'à sa création. Une clé de ce nom
+#     qui existe déjà sans être dans le .env est révoquée et remplacée pour le
+#     routeur (personne ne le sert), demandée pour « fidfh » (la révoquer à la
+#     main si elle est perdue) ;
 #   - groupe de serveurs de noms « fidfh-interne » : pour tous les pairs, les
 #     noms internes sont envoyés au résolveur de la pile (Corefile), qui les
-#     résout vers l'adresse interne de cette VM.
+#     résout vers l'adresse interne de cette VM ;
+#   - réseau « fidfh-zone-interne » : la porte — l'adresse interne de cette VM,
+#     où sont servis le HTTPS et le DNS des noms internes — et le SFU de la
+#     visio interne. Le pair de routage n'y masque pas les adresses : le SFU
+#     voit celles des pairs (100.64.0.0/10), seules que son pare-feu admet ;
+#   - réseau « fidfh-hote » : l'hôte Proxmox (SSH, console). Le pair de routage
+#     y masque les adresses : l'hôte voit la VM du VPN, qu'il admet déjà ;
+#   - politiques, des pairs (groupe « All ») vers ces trois destins, sur leurs
+#     seuls ports ; la politique « Default » de NetBird (tout pair vers tout
+#     pair, tous ports) est désactivée.
 #
 # Le jeton personnel n'est ni affiché ni écrit. Il voyage jusqu'à l'écouteur de
 # la VM seulement (HTTP sur son adresse DMZ, sans quitter la VM).
-#
-# API de gestion de NetBird v0.85.0 (source : netbirdio/netbird,
-# management/server/http/handlers et shared/management/http/api/types.gen.go) :
-#   Authorization: Token <jeton personnel>
-#   GET, POST  /api/setup-keys        {name, type, expires_in en secondes, usage_limit, auto_groups}
-#   GET        /api/groups?name=…     [{id, name, …}]
-#   GET, POST  /api/dns/nameservers   {name, nameservers[{ip, ns_type, port}], domains, groups, primary, enabled, …}
-#              « groups » : identifiants (pas noms) des groupes de pairs qui
-#              reçoivent ces serveurs de noms (nameserver.go, validateGroups)
+# Les appels sont dans api.sh, avec ce que l'API attend (v0.85.0).
 
 set -euo pipefail
-. /opt/fidfh/common/lib.sh
 
-[ -f .env ] || die ".env absent : lancer d'abord install.sh"
-command -v curl >/dev/null || die "curl est requis"
+[ -f .env ] || { echo "ERREUR : .env absent : lancer d'abord install.sh" >&2; exit 1; }
+# À la main (production), l'environnement n'est pas exporté : il vient du .env
+# de la pile, où install.sh l'a écrit (lib.sh le prendrait pour « test »).
+case "${FIDFH_ENV:-}" in
+test | prod) ;;
+*) FIDFH_ENV=$(sed -n 's/^FIDFH_ENV=//p' .env | tail -n 1 || true) ;;
+esac
+. /opt/fidfh/common/lib.sh
+command -v docker >/dev/null || die "docker est requis"
 
 NOUVELLE=false
 case "${1:-}" in
@@ -49,103 +63,94 @@ case "${1:-}" in
 *) die "usage : $0 [--nouvelle-cle]" ;;
 esac
 
-NETBIRD_DOMAIN=$(env_get NETBIRD_DOMAIN)
-FIDFH_IP=$(env_get FIDFH_IP)
-FIDFH_IP_DMZ=$(env_get FIDFH_IP_DMZ)
-API="http://${FIDFH_IP_DMZ}:8080/api"
-NOM_CLE=fidfh
-NOM_GROUPE=fidfh-interne
-
 if [ -z "${NETBIRD_PAT:-}" ]; then
 	read -r -s -p "Jeton personnel NetBird (rien ne s'affiche) : " NETBIRD_PAT >&2 || true
 	echo >&2
 fi
-[ -n "$NETBIRD_PAT" ] || die "jeton absent : le créer dans le tableau de bord (Settings → Personal access tokens)"
+# shellcheck source=api.sh
+. ./api.sh
 
-# api MÉTHODE CHEMIN [CORPS] : appelle l'API de gestion avec le jeton. Rend sur
-# sa sortie le code HTTP puis le corps, chacun en ligne. Le jeton passe à curl
-# par un fichier, pas en argument de commande : il n'apparaît pas dans « ps ».
-api() {
-	local methode=$1 chemin=$2 corps=${3:-} reponse
-	local -a options=(-s -m 20 -w '\n%{http_code}' -X "$methode" -H "Host: ${NETBIRD_DOMAIN}")
-	if [ -n "$corps" ]; then
-		options+=(-H 'content-type: application/json' --data-binary "$corps")
-	fi
-	reponse=$(curl "${options[@]}" \
-		--header @<(printf 'Authorization: Token %s\n' "$NETBIRD_PAT") \
-		"${API}${chemin}" || true)
-	printf '%s\n%s' "${reponse##*$'\n'}" "${reponse%$'\n'*}"
-}
-
-# appeler MÉTHODE CHEMIN [CORPS] : comme api, et range le résultat dans le
-# shell courant — le corps dans RETOUR, le code dans API_CODE. Un appel lu par
-# « $(api …) » tourne dans un sous-shell : API_CODE y disparaissait, et le
-# script s'arrêtait sur « unbound variable » (vu au rodage).
-appeler() {
-	local brut
-	brut=$(api "$@")
-	API_CODE=${brut%%$'\n'*}
-	RETOUR=${brut#*$'\n'}
-}
+NOM_CLE=fidfh
+NOM_CLE_ROUTEUR=fidfh-routeur
+NOM_GROUPE=fidfh-interne
+NOM_ROUTEURS=fidfh-routeurs
+NOM_RESEAU=fidfh-zone-interne
+NOM_RESEAU_HOTE=fidfh-hote
+ID=""
 
 etape "Jeton"
-appeler GET /users/current
-[ "$API_CODE" = "200" ] ||
-	die "jeton refusé ou domaine pas encore créé (code ${API_CODE}) : connecter d'abord un administrateur au tableau de bord"
+lire_api GET /users/current
 ok "jeton accepté"
 
-etape "Clé de mise en route « ${NOM_CLE} »"
-cle=$(env_get NETBIRD_SETUP_KEY)
-if [ -n "$cle" ] && [ "$NOUVELLE" = false ]; then
-	ok "NETBIRD_SETUP_KEY déjà dans .env : conservé (--nouvelle-cle pour en créer une autre)"
+# --- Groupes ---------------------------------------------------------------------
+etape "Groupe « ${NOM_ROUTEURS} » (le pair de routage de la zone interne)"
+lire_api GET /groups
+id_routeurs=$(id_par_nom "$NOM_ROUTEURS" <<< "$RETOUR") || die "réponse illisible de l API (groups)"
+if [ -z "$id_routeurs" ]; then
+	lire_api POST /groups "{\"name\":\"${NOM_ROUTEURS}\"}"
+	id_routeurs=$(champ id <<< "$RETOUR")
+	ok "groupe créé"
 else
-	appeler GET /setup-keys
-	[ "$API_CODE" = "200" ] || die "lecture des clés de mise en route : code ${API_CODE}"
-	if /usr/bin/grep -q "\"name\":\"${NOM_CLE}\"" <<< "$RETOUR"; then
-		# L'API ne redonne jamais la valeur d'une clé déjà créée.
-		read -r -s -p "Une clé « ${NOM_CLE} » existe déjà : la coller ici (rien ne s'affiche ; vide = arrêt) : " cle >&2 || true
-		echo >&2
-		[ -n "$cle" ] || die "la révoquer dans le tableau de bord (Setup Keys), puis relancer"
-	else
-		appeler POST /setup-keys "{\"name\":\"${NOM_CLE}\",\"type\":\"reusable\",\"expires_in\":2592000,\"usage_limit\":0,\"auto_groups\":[],\"revoked\":false}"
-		[ "$API_CODE" = "200" ] || die "création de la clé : code ${API_CODE} — ${RETOUR}"
-		cle=$(printf '%s' "$RETOUR" | sed -n 's/.*"key":"\([^"]*\)".*/\1/p')
-		[ -n "$cle" ] || die "création de la clé : valeur absente de la réponse"
-		echo "  clé créée (réutilisable, 30 jours)"
-	fi
-	env_set NETBIRD_SETUP_KEY "$cle"
-	unset cle
-	ok "NETBIRD_SETUP_KEY écrit dans .env (non affiché)"
+	ok "groupe présent"
 fi
+[ -n "$id_routeurs" ] || die "identifiant du groupe « ${NOM_ROUTEURS} » absent de la réponse"
 
-# id_par_nom NOM : dans le JSON lu sur l'entrée (une liste d'objets, ou un
-# seul), l'identifiant de l'objet portant ce nom ; rien s'il n'y est pas.
-id_par_nom() {
-	python3 -c '
-import json, sys
-try:
-	objets = json.load(sys.stdin)
-except ValueError:
-	sys.exit(3)
-if isinstance(objets, dict):
-	objets = [objets]
-for objet in objets:
-	if objet.get("name") == sys.argv[1] and objet.get("id"):
-		print(objet["id"])
-		break
-' "$1"
-}
-
-etape "Résolution des noms internes (groupe de serveurs de noms « ${NOM_GROUPE} »)"
-# L'API distribue un groupe de serveurs de noms aux groupes de pairs désignés
-# par leur identifiant, jamais par leur nom : « All » y est refusé (« group id
-# all not found », vu au rodage). L'identifiant du groupe de tous les pairs est
-# donc lu dans l'annuaire des groupes.
+# L'API distribue un groupe de serveurs de noms, les ressources et les politiques
+# à des groupes de pairs désignés par leur identifiant, jamais par leur nom : « All »
+# y est refusé (« group id all not found », vu au rodage). L'identifiant du groupe
+# de tous les pairs est donc lu dans l'annuaire des groupes.
 GROUPE_TOUS=All
-appeler GET "/groups?name=${GROUPE_TOUS}"
-[ "$API_CODE" = "200" ] || die "lecture du groupe « ${GROUPE_TOUS} » : code ${API_CODE}"
+lire_api GET "/groups?name=${GROUPE_TOUS}"
 id_tous=$(id_par_nom "$GROUPE_TOUS" <<< "$RETOUR") || die "réponse illisible de l API (groups)"
 [ -n "$id_tous" ] || die "aucun groupe « ${GROUPE_TOUS} » dans le domaine NetBird : indiquer ici le groupe qui rassemble tous les pairs"
+
+# --- Clés de mise en route -------------------------------------------------------
+# cle_mise_en_route NOM VARIABLE VALIDITÉ ROTATION [GROUPE…] : la clé de mise en
+# route réutilisable NOM (VALIDITÉ en secondes, les groupes par identifiant)
+# est conservée du .env (variable VARIABLE), ou créée et rangée sous VARIABLE.
+cle_mise_en_route() {
+	local nom=$1 variable=$2 validite=$3 rotation=$4 cle="" id_existante="" g liste="" corps
+	shift 4
+	for g in "$@"; do liste="${liste}\"${g}\","; done
+	corps="{\"name\":\"${nom}\",\"type\":\"reusable\",\"expires_in\":${validite},\"usage_limit\":0,\"auto_groups\":[${liste%,}],\"revoked\":false}"
+	cle=$(env_get "$variable")
+	if [ -n "$cle" ] && [ "$NOUVELLE" = false ]; then
+		ok "${variable} déjà dans .env : conservé (--nouvelle-cle : une autre pour le routeur)"
+		return 0
+	fi
+	lire_api GET /setup-keys
+	id_existante=$(id_par_nom "$nom" <<< "$RETOUR") || die "réponse illisible de l API (setup-keys)"
+	if [ -n "$id_existante" ]; then
+		# L'API ne redonne jamais la valeur d'une clé déjà créée.
+		if [ "$rotation" = oui ]; then
+			lire_api PUT "/setup-keys/${id_existante}" "{\"revoked\":true,\"auto_groups\":[]}"
+			echo "  clé « ${nom} » d'avant : révoquée"
+		else
+			read -r -s -p "Une clé « ${nom} » existe déjà : la coller ici (rien ne s'affiche ; vide = arrêt) : " cle >&2 || true
+			echo >&2
+			[ -n "$cle" ] || die "la révoquer dans le tableau de bord (Setup Keys), puis relancer"
+			env_set "$variable" "$cle"
+			ok "${variable} écrit dans .env (non affiché)"
+			return 0
+		fi
+	fi
+	lire_api POST /setup-keys "$corps"
+	cle=$(champ key <<< "$RETOUR")
+	[ -n "$cle" ] || die "création de la clé « ${nom} » : valeur absente de la réponse"
+	env_set "$variable" "$cle"
+	ok "${variable} écrit dans .env (non affiché ; clé « ${nom} » réutilisable, $((validite / 86400)) jours)"
+}
+
+etape "Clés de mise en route « ${NOM_CLE_ROUTEUR} » et « ${NOM_CLE} »"
+cle_mise_en_route "$NOM_CLE_ROUTEUR" NETBIRD_ROUTEUR_KEY 31536000 oui "$id_routeurs"
+cle_mise_en_route "$NOM_CLE" NETBIRD_SETUP_KEY 2592000 non
+# Le conteneur « routeur » reçoit sa clé par son environnement : la pile est
+# remise en service dès qu'elle est en place (install.sh le fait aussi).
+compose_up >/dev/null
+ok "pile relancée : le routeur a sa clé (docker compose logs routeur)"
+
+# --- Résolution des noms internes ------------------------------------------------
+etape "Résolution des noms internes (groupe de serveurs de noms « ${NOM_GROUPE} »)"
 # Les noms internes, tous résolus par le résolveur de la pile (Corefile) vers
 # l'adresse interne de cette VM.
 noms=()
@@ -155,18 +160,141 @@ for variable in FIDFH_FQDN_INTRANET FIDFH_FQDN_SUITE FIDFH_FQDN_MESSAGERIE FIDFH
 	noms+=("\"$nom\"")
 done
 corps=$(printf '{"name":"%s","description":"Noms internes FIDFH : resolveur de la pile vpn","nameservers":[{"ip":"%s","ns_type":"udp","port":53}],"domains":[%s],"groups":["%s"],"primary":false,"enabled":true,"search_domains_enabled":false}' \
-	"$NOM_GROUPE" "$FIDFH_IP" "$(IFS=,; echo "${noms[*]}")" "$id_tous")
-appeler GET /dns/nameservers
-[ "$API_CODE" = "200" ] || die "lecture des groupes de serveurs de noms : code ${API_CODE}"
+	"$NOM_GROUPE" "$(env_get FIDFH_IP)" "$(IFS=,; echo "${noms[*]}")" "$id_tous")
+lire_api GET /dns/nameservers
 identifiant=$(id_par_nom "$NOM_GROUPE" <<< "$RETOUR") || die "réponse illisible de l API (dns/nameservers)"
 if [ -n "$identifiant" ]; then
-	appeler PUT "/dns/nameservers/${identifiant}" "$corps"
-	[ "$API_CODE" = "200" ] || die "mise à jour du groupe : code ${API_CODE} — ${RETOUR}"
+	lire_api PUT "/dns/nameservers/${identifiant}" "$corps"
 	ok "groupe remis aux valeurs attendues (tous les pairs, ${#noms[@]} noms internes)"
 else
-	appeler POST /dns/nameservers "$corps"
-	[ "$API_CODE" = "200" ] || die "création du groupe : code ${API_CODE} — ${RETOUR}"
+	lire_api POST /dns/nameservers "$corps"
 	ok "groupe créé (tous les pairs, ${#noms[@]} noms internes)"
+fi
+
+# --- Réseaux ---------------------------------------------------------------------
+# reseau NOM DESCRIPTION : le réseau de ce nom existe (créé sinon) ; son
+# identifiant est dans ID.
+reseau() {
+	lire_api GET /networks
+	ID=$(id_par_nom "$1" <<< "$RETOUR") || die "réponse illisible de l API (networks)"
+	if [ -z "$ID" ]; then
+		lire_api POST /networks "{\"name\":\"$1\",\"description\":\"$2\"}"
+		ID=$(champ id <<< "$RETOUR")
+		[ -n "$ID" ] || die "création du réseau « $1 » : identifiant absent de la réponse"
+	fi
+}
+# ressource ID_RÉSEAU NOM DESCRIPTION ADRESSE : la ressource de ce nom, à cette
+# adresse, distribuée à tous les pairs ; son identifiant est dans ID.
+ressource() {
+	local corps
+	corps="{\"name\":\"$2\",\"description\":\"$3\",\"address\":\"$4\",\"enabled\":true,\"groups\":[\"${id_tous}\"]}"
+	lire_api GET "/networks/$1/resources"
+	ID=$(id_par_nom "$2" <<< "$RETOUR") || die "réponse illisible de l API (resources)"
+	if [ -z "$ID" ]; then
+		lire_api POST "/networks/$1/resources" "$corps"
+	else
+		lire_api PUT "/networks/$1/resources/${ID}" "$corps"
+	fi
+	ID=$(champ id <<< "$RETOUR")
+	[ -n "$ID" ] || die "ressource « $2 » : identifiant absent de la réponse"
+}
+# routeur ID_RÉSEAU MASQUERADE : le réseau a pour pair de routage le groupe
+# « fidfh-routeurs » (écart 9999 : il ne devance aucun autre), à jour.
+routeur() {
+	local corps
+	corps="{\"peer_groups\":[\"${id_routeurs}\"],\"metric\":9999,\"masquerade\":$2,\"enabled\":true}"
+	lire_api GET "/networks/$1/routers"
+	ID=$(python3 -c 'import json, sys; d = json.load(sys.stdin); print(d[0]["id"] if d else "")' <<< "$RETOUR")
+	if [ -z "$ID" ]; then
+		lire_api POST "/networks/$1/routers" "$corps"
+	else
+		lire_api PUT "/networks/$1/routers/${ID}" "$corps"
+	fi
+}
+
+etape "Réseaux « ${NOM_RESEAU} » (la porte et le SFU interne) et « ${NOM_RESEAU_HOTE} » (l hôte)"
+FIDFH_IP=$(env_get FIDFH_IP)
+[ -n "$FIDFH_IP" ] || die "FIDFH_IP absent du .env : relancer install.sh"
+reseau "$NOM_RESEAU" "Zone interne FIDFH : la porte (la VM du VPN) et le SFU de la visio interne"
+id_interne=$ID
+reseau "$NOM_RESEAU_HOTE" "Hôte Proxmox FIDFH : SSH et console, par le VPN"
+id_hote=$ID
+ressource "$id_interne" porte "Cette VM : HTTPS et DNS des noms internes" "${FIDFH_IP}/32"
+ressource "$id_interne" sfu-interne "SFU de la visio interne : média UDP 40000 à 40003" "$(fidfh_ip frappe-int)/32"
+id_sfu=$ID
+ressource "$id_hote" hote "Hôte Proxmox : SSH (22), console (8006) et proxy SPICE (3128)" "${FIDFH_IP%.*}.1/32"
+id_hote_ressource=$ID
+unset ID
+routeur "$id_interne" false
+routeur "$id_hote" true
+ok "porte, SFU interne et hôte : distribués à tous les pairs, routés par « ${NOM_ROUTEURS} » (adresses masquées pour l hôte seul)"
+
+# --- Politiques ------------------------------------------------------------------
+# regle NOM DESCRIPTION PROTOCOLE PORTS SOURCES CHAMP DESTINATION : une règle
+# « accept », dans le sens SOURCES → DESTINATION. PORTS : vide (tous), ou
+# « ports:[…] », ou « port_ranges:[…] » ; SOURCES et DESTINATION : des listes
+# JSON déjà écrites (des identifiants de groupes pour SOURCES ; des groupes
+# sous « destinations », ou « {"id":…,"type":"host"} » sous
+# « destinationResource ») ; CHAMP nomme le champ de la destination.
+regle() {
+	printf '{"name":"%s","description":"%s","enabled":true,"action":"accept","bidirectional":false,"protocol":"%s"%s,"sources":%s,"%s":%s}' \
+		"$1" "$2" "$3" "${4:+,$4}" "$5" "$6" "$7"
+}
+# politique NOM DESCRIPTION RÈGLES : la politique NOM (activée) porte exactement
+# les règles RÈGLES (une liste JSON). Une règle qui porte le nom d'une règle
+# existante garde son identifiant : elle est mise à jour, non recréée, et une
+# politique déjà conforme n'est pas réécrite.
+politique() {
+	local regles corps
+	lire_api GET /policies
+	ID=$(id_par_nom "$1" <<< "$RETOUR") || die "réponse illisible de l API (policies)"
+	if [ -z "$ID" ]; then
+		corps="{\"name\":\"$1\",\"description\":\"$2\",\"enabled\":true,\"rules\":$3}"
+		lire_api POST /policies "$corps"
+		ok "politique « $1 » créée"
+	else
+		lire_api GET "/policies/${ID}"
+		corps=$(NOM="$1" DESCRIPTION="$2" python3 -c '
+import json, os, sys
+existants = {r["name"]: r.get("id", "") for r in json.load(sys.stdin).get("rules", [])}
+regles = json.loads(sys.argv[1])
+for r in regles:
+	if r["name"] in existants:
+		r["id"] = existants[r["name"]]
+print(json.dumps({"name": os.environ["NOM"], "description": os.environ["DESCRIPTION"], "enabled": True, "rules": regles}, ensure_ascii=False))
+' "$3" <<< "$RETOUR") || die "réponse illisible de l API (policies)"
+		lire_api PUT "/policies/${ID}" "$corps"
+		ok "politique « $1 » remise aux règles attendues"
+	fi
+}
+
+etape "Politiques : des pairs vers le routeur, le SFU interne et l hôte"
+tous="[$(printf '"%s"' "$id_tous")]"
+politique postes-vers-routeurs "Pairs du VPN vers le pair de routage : HTTPS et DNS des noms internes" \
+	"[$(regle porte-tcp "HTTPS et DNS (TCP) des noms internes, servis par le routeur" tcp 'ports:["443","53"]' "$tous" destinations "[$(printf '"%s"' "$id_routeurs")]"),$(regle porte-udp "DNS (UDP) des noms internes, servis par le routeur" udp 'ports:["53"]' "$tous" destinations "[$(printf '"%s"' "$id_routeurs")]")]"
+politique postes-vers-sfu-interne "Pairs du VPN vers le média UDP du SFU de la visio interne" \
+	"[$(regle sfu-interne "Média UDP du SFU de la visio interne (VM frappe-int)" udp 'port_ranges:[{"start":40000,"end":40003}]' "$tous" destinationResource "{\"id\":\"${id_sfu}\",\"type\":\"host\"}")]"
+politique postes-vers-hote "Pairs du VPN vers l hôte Proxmox : SSH, console et proxy SPICE" \
+	"[$(regle hote "SSH (22), console (8006) et proxy SPICE (3128) de l hôte Proxmox" tcp 'ports:["22","8006","3128"]' "$tous" destinationResource "{\"id\":\"${id_hote_ressource}\",\"type\":\"host\"}")]"
+
+# La politique « Default » de NetBird laisse tout pair joindre tout pair, tous
+# ports confondus : un appareil inscrit rejoindrait les autres appareils, et le
+# routeur sur autre chose que la porte. Les appareils n'ont à se joindre ni
+# entre eux, ni le routeur, hors de ce qui précède.
+lire_api GET /policies
+id_defaut=$(id_par_nom "Default" <<< "$RETOUR") || die "réponse illisible de l API (policies)"
+if [ -z "$id_defaut" ]; then
+	ok "politique « Default » de NetBird : absente"
+else
+	lire_api GET "/policies/${id_defaut}"
+	if [ "$(champ enabled <<< "$RETOUR")" = true ]; then
+		description_defaut=$(champ description <<< "$RETOUR")
+		regles=$(regles_de_politique <<< "$RETOUR")
+		lire_api PUT "/policies/${id_defaut}" "{\"name\":\"Default\",\"description\":\"${description_defaut}\",\"enabled\":false,\"rules\":${regles}}"
+		ok "politique « Default » de NetBird : désactivée (les appareils ne se joignent pas entre eux)"
+	else
+		ok "politique « Default » de NetBird : désactivée"
+	fi
 fi
 unset NETBIRD_PAT
 
