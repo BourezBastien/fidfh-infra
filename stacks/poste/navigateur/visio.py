@@ -186,7 +186,7 @@ def methode_salle(page, salle, nom, corps):
 	"""Une méthode du document de la salle (celles de son hôte)."""
 	return api(
 		page,
-		"/api/v2/document/Meet%20Room/%s/method/%s" % (quote(salle, safe=""), nom),
+		"/api/v2/document/Meet%%20Room/%s/method/%s" % (quote(salle, safe=""), nom),
 		corps,
 	)
 
