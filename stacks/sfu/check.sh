@@ -199,9 +199,7 @@ else
 	ko ".env : droits « ${droits} », 600 attendus"
 fi
 exporte=/opt/fidfh/.secrets-export.env
-# Lecture par awk (une lecture « sed … p » peut rendre vide par erreur :
-# stacks/common/lib.sh, env_ligne).
-ligne=$(awk 'index($0, "SFU_SECRET=") == 1 { v = substr($0, 12) } END { print v }' "$exporte" 2>/dev/null || true)
+ligne=$(sed -n 's/^SFU_SECRET=//p' "$exporte" 2>/dev/null | tail -n 1 || true)
 if [ -n "$secret" ] && [ "$ligne" = "$secret" ]; then
 	ok "SFU_SECRET exporté vers ${exporte}, identique à celui du .env (non affiché)"
 else

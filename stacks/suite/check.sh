@@ -32,9 +32,16 @@ done
 projet=$(env_get COMPOSE_PROJECT_NAME)
 [ "$projet" = fidfh-suite ] && ok "projet Compose : $projet (banc distinct de la pile Frappe)" ||
 	ko "projet Compose « ${projet} », fidfh-suite attendu (.env, install.sh)"
-port=$(env_get FRAPHE_HTTP_PORT)
-[ "$port" = "$PORT" ] && ok "écouteur publié sur le port $PORT de la VM" ||
-	ko "port publié « ${port} », $PORT attendu (.env, FRAPPE_HTTP_PORT)"
+# Une valeur lue vide ne dit pas si la ligne manque ou si elle est vide : le
+# message le dit (vu au rodage : le nom mal orthographié, la variable n'existait
+# pas, et le défaut a été cherché côté machine).
+port=$(env_get FRAPPE_HTTP_PORT)
+if [ "$port" = "$PORT" ]; then
+	ok "écouteur publié sur le port $PORT de la VM"
+else
+	if grep -q '^FRAPPE_HTTP_PORT=' .env; then present=''; else present=', ligne absente du .env'; fi
+	ko "port publié « ${port:-vide}${present} », $PORT attendu (.env, FRAPPE_HTTP_PORT)"
+fi
 
 # --- Conteneurs et image --------------------------------------------------------
 arretes=$(compose_ps | python3 -c '

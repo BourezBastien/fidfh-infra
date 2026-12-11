@@ -284,12 +284,7 @@ BOUNCER_CONFIG=/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
 [ -f "$BOUNCER_CONFIG" ] || die "configuration du bouncer introuvable"
 # La clé du bouncer n'est montrée qu'à sa création : on la relit dans sa
 # configuration lors des passages suivants, et seulement si elle en a l'air.
-# Lecture par awk : une lecture « sed … p » peut rendre vide par erreur sur une
-# machine chargée (stacks/common/lib.sh, env_ligne) — une clé crue absente en
-# ferait créer une autre à chaque passage.
-# valeur_yaml FICHIER CHAMP : valeur du premier « champ: valeur » du fichier.
-valeur_yaml() { awk -v champ="$2" 'index($0, champ ":") == 1 { sub("^" champ ":[[:space:]]*", ""); print; exit }' "$1" 2>/dev/null; }
-BOUNCER_KEY=$(valeur_yaml "$BOUNCER_CONFIG" api_key || true)
+BOUNCER_KEY=$(sed -n 's/^api_key:[[:space:]]*//p' "$BOUNCER_CONFIG" 2>/dev/null | head -n 1 || true)
 if ! [[ ${BOUNCER_KEY:-} =~ ^[A-Za-z0-9+/=_-]{20,}$ ]]; then
 	BOUNCER_KEY=$(cscli bouncers add vm-bouncer -o raw)
 fi

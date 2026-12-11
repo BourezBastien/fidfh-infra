@@ -112,7 +112,7 @@ else
 	fi
 	etat=$(qm status "$VMID" | awk '{print $2}')
 	# Taille actuelle du disque virtuel (Gio), lue de sa ligne « scsi0: ».
-	actuel=$(qm config "$VMID" | awk '$1 == "scsi0:" && match($2, /size=[0-9]+G/) { print substr($2, RSTART + 5, RLENGTH - 6) }')
+	actuel=$(qm config "$VMID" | awk '$1 == "scsi0:" { print $2 }' | sed -n 's/.*size=\([0-9]\{1,9\}\)G.*/\1/p')
 	if [ "$etat" != running ]; then
 		etape "VM arrêtée : démarrage (déverrouillage par Clevis → Tang)"
 		qm start "$VMID"
