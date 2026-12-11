@@ -109,7 +109,7 @@ else
 	else
 		appeler POST /setup-keys "{\"name\":\"${NOM_CLE}\",\"type\":\"reusable\",\"expires_in\":2592000,\"usage_limit\":0,\"auto_groups\":[],\"revoked\":false}"
 		[ "$API_CODE" = "200" ] || die "création de la clé : code ${API_CODE} — ${RETOUR}"
-		cle=$(printf '%s' "$RETOUR" | sed -n 's/.*"key":"\([^"]*\)".*/\1/p')
+			cle=$(python3 -c 'import json, sys; print(json.load(sys.stdin).get("key", ""))' <<< "$RETOUR" 2>/dev/null || true)
 		[ -n "$cle" ] || die "création de la clé : valeur absente de la réponse"
 		echo "  clé créée (réutilisable, 30 jours)"
 	fi

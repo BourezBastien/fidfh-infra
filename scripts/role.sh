@@ -100,9 +100,19 @@ else
 		etape "Processeur de la VM : passé à celui de l'hôte (appliqué au prochain démarrage)"
 		qm set "$VMID" --cpu host >/dev/null
 	fi
+	# La mémoire suit aussi la table : une VM créée avant un changement de la
+	# table gardait l'ancienne valeur (vu au rodage : 4096 Mio pour deux bancs
+	# Frappe et un swap plein, la table en prévoyant 6144). Un réglage qu'une VM
+	# en marche ne reçoit pas en chaud reste en attente jusqu'à son prochain
+	# démarrage : elle n'est pas redémarrée pour autant.
+	memoire=$(qm config "$VMID" | awk '$1 == "memory:" { print $2 }')
+	if [ "$memoire" != "$MEM" ]; then
+		etape "Mémoire de la VM : ${memoire} → ${MEM} Mio (la table des machines ; prise en compte au prochain démarrage)"
+		qm set "$VMID" --memory "$MEM" >/dev/null
+	fi
 	etat=$(qm status "$VMID" | awk '{print $2}')
 	# Taille actuelle du disque virtuel (Gio), lue de sa ligne « scsi0: ».
-	actuel=$(qm config "$VMID" | awk '$1 == "scsi0:" { print $2 }' | sed -n 's/.*size=\([0-9]\{1,9\}\)G.*/\1/p')
+	actuel=$(qm config "$VMID" | awk '$1 == "scsi0:" && match($2, /size=[0-9]+G/) { print substr($2, RSTART + 5, RLENGTH - 6) }')
 	if [ "$etat" != running ]; then
 		etape "VM arrêtée : démarrage (déverrouillage par Clevis → Tang)"
 		qm start "$VMID"

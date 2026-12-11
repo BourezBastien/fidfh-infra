@@ -96,8 +96,11 @@ systemctl is-active fidfh-interdits.timer >/dev/null 2>&1 &&
 /usr/bin/grep -q 'crowdsecurity/http-crawl-non_statics' /etc/crowdsec/simulation.yaml 2>/dev/null &&
 	ok "scénario de parcours en simulation (alertes sans interdiction : bureau Frappe)" ||
 	ko "scénario de parcours « http-crawl-non_statics » hors simulation (install.sh : cscli simulation enable)"
-en_liste() { bash crowdsec-interdits.sh --liste | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ' | sed 's/ $//'; }
-servie() { sed -n 's/^@interdit client_ip //p' conf/interdits.caddy | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ' | sed 's/ $//'; }
+# Les deux listes sont lues et rangées sans « sed » : une lecture « sed … p »
+# peut rendre vide par erreur sur une machine chargée (stacks/common/lib.sh,
+# env_ligne), et la liste servie paraissait alors différente des décisions.
+en_liste() { bash crowdsec-interdits.sh --liste | tr ' ' '\n' | awk 'NF' | sort | paste -sd' ' -; }
+servie() { awk 'index($0, "@interdit client_ip ") == 1 { print substr($0, 21) }' conf/interdits.caddy | awk 'NF' | sort | paste -sd' ' -; }
 n=0
 until [ "$(en_liste)" = "$(servie)" ]; do
 	n=$((n + 1))

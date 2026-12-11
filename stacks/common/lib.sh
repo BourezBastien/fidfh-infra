@@ -208,27 +208,64 @@ env_init() {
 	chmod 600 .env
 }
 
-env_get() { sed -n "s/^$1=//p" .env | tail -n 1; }
+# env_ligne NOM : cherche la ligne « NOM=valeur » (en début de ligne, la
+# dernière l'emporte) ; rend 1 si elle n'y est pas, 0 et ENV_VALEUR sinon.
+# Lecture par le shell seul : un « sed -n s/^NOM=//p » a rendu vide, par
+# périodes et sur deux VM chargées, alors que la ligne était bien dans le
+# fichier (docs/decisions.md). Ce qui décide d'une action ne doit pas dépendre
+# d'une lecture qui peut se vider.
+env_ligne() {
+	local nom=$1 ligne
+	ENV_PRESENT=0
+	ENV_VALEUR=""
+	while IFS= read -r ligne || [ -n "$ligne" ]; do
+		case $ligne in
+		"$nom="*)
+			ENV_PRESENT=1
+			ENV_VALEUR=${ligne#*=}
+			;;
+		esac
+	done < .env
+	[ "$ENV_PRESENT" = 1 ]
+}
+
+env_get() { env_ligne "$1" || true; printf '%s\n' "$ENV_VALEUR"; }
 
 # env_set VAR valeur : écrit la ligne, ou remplace celle qui existe. Une valeur
 # déjà valide dans le .env l'emporte sur le modèle (mise à jour sans perte).
+# La valeur est relue après l'écriture : un fichier qui ne contiendrait pas ce
+# qu'on vient d'y mettre arrête (un secret écrit tronqué ne se voit jamais
+# avant qu'une pile ne démarre plus).
 env_set() {
 	local nom=$1 valeur=$2
-	grep -q "^${nom}=" .env || { printf '%s=%s\n' "$nom" "$valeur" >> .env; chmod 600 .env; return 0; }
-	awk -v n="$nom" -v v="$valeur" 'index($0, n "=") == 1 { print n "=" v; next } { print }' .env > .env.nouveau
-	cat .env.nouveau > .env
-	rm -f .env.nouveau
-	chmod 600 .env
+	if ! env_ligne "$nom"; then
+		printf '%s=%s\n' "$nom" "$valeur" >> .env
+		chmod 600 .env
+	else
+		awk -v n="$nom" -v v="$valeur" 'index($0, n "=") == 1 { print n "=" v; next } { print }' .env > .env.nouveau
+		cat .env.nouveau > .env
+		rm -f .env.nouveau
+		chmod 600 .env
+	fi
+	env_ligne "$nom" || true
+	[ "$ENV_VALEUR" = "$valeur" ] || die "$nom n a pas pu être écrit dans .env (valeur relue différente)"
 }
 
 # env_secret VAR : tire la valeur au hasard si elle est vide ou absente. Une
-# valeur existante est conservée (les mises à jour ne cassent rien).
+# valeur existante est conservée (les mises à jour cassent rien).
+# Une valeur lue vide est contrôlée par une seconde lecture, d'un autre outil
+# (grep, cut) : si celle-ci en trouve une, c'est la lecture qui est en faute —
+# tirer une nouvelle valeur remplacerait un secret existant (clé de base,
+# secret de client SSO), et rien ne le dirait avant une panne. On arrête.
 env_secret() {
-	local actuelle
+	local actuelle temoin
 	actuelle=$(env_get "$1" || true)
-	if [ -z "${actuelle:-}" ]; then
-		env_set "$1" "$(rand 24)"
+	[ -n "${actuelle:-}" ] && return 0
+	temoin=$(grep "^$1=" .env 2>/dev/null | tail -n 1 | cut -d= -f2- || true)
+	if [ -n "${temoin}" ]; then
+		die "la valeur de $1 s est lue vide, alors qu une seconde lecture en trouve une : le .env est douteux sur cette machine, on ne tire rien (relancer le rôle ; si cela se répète, voir docs/decisions.md)"
 	fi
+	env_set "$1" "$(rand 24)"
 }
 
 # Secrets partagés (jetons SSO entre autres), apportés par l'hôte dans
