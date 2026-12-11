@@ -75,9 +75,13 @@ NAT_RX='^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2} [0-9]{1,3}(\.[0-9]{1,3}){3} (tcp
 case "$VPN_ROUTEUR" in 1 | "") ;; *) die "FIDFH_VPN_ROUTEUR vaut 1 ou reste vide (lu : $VPN_ROUTEUR)" ;; esac
 [[ -z "$ROUTE_VPN" || $ROUTE_VPN =~ $ROUTE_RX ]] || die "route VPN invalide (attendu « plage via adresse ») : $ROUTE_VPN"
 [ -z "$NAT" ] || [[ $IP_PUBLIQUE =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "FIDFH_IP_PUBLIQUE invalide (une traduction est demandée) : $IP_PUBLIQUE"
-for ligne in $NAT; do
-	[[ $ligne =~ $NAT_RX ]] || die "traduction invalide (attendu « réseau adresse protocole ports ») : $ligne"
-done
+# Une traduction par ligne (quatre champs) ; le format à une ligne, champs
+# séparés d'espaces, passe par la même lecture.
+while read -r nat_reseau nat_adresse nat_proto nat_ports; do
+	[ -n "$nat_reseau" ] || continue
+	[[ "$nat_reseau $nat_adresse $nat_proto $nat_ports" =~ $NAT_RX ]] ||
+		die "traduction invalide (attendu « réseau adresse protocole ports ») : $nat_reseau $nat_adresse $nat_proto $nat_ports"
+done <<<"$NAT"
 for source in $SSH_FROM; do
 	[[ $source =~ $SOURCE_RX ]] || die "source SSH invalide (attendu adresse/masque) : $source"
 done
