@@ -73,5 +73,45 @@ services:
       # se marchent pas dessus.
       - /run/xtables.lock:/run/xtables.lock
 
+  navigateur:
+    <<: *durci
+    # Les navigateurs automatisés de la batterie (tests de la visio, V).
+    # Image officielle de Playwright (microsoft/playwright, documentation
+    # « Docker ») : Chromium y est installé, le paquet Python ne l'est pas —
+    # install.sh l'ajoute une fois, dans un volume. Lancé à la demande par la
+    # batterie (profil « navigateur »), jamais au démarrage de la pile :
+    #   docker compose --profile navigateur run --rm -T navigateur \
+    #       python3 /scenarios/visio.py <action>…
+    # La version du paquet est celle de l'image (PLAYWRIGHT_VERSION,
+    # install.sh) : une autre ne trouverait pas ses navigateurs.
+    # Il tourne en root : Chromium n'a alors pas de bac à sable (option
+    # chromium_sandbox, fausse par défaut). La machine est de test, fermée
+    # par ailleurs, et ses navigateurs ne visitent que les noms de
+    # l'infrastructure.
+    # « ipc: host » : /dev/shm partagé avec la VM, assez grand pour deux
+    # Chromium (documentation Playwright, « Docker » : « Chromium can run out
+    # of memory and crash » sans lui).
+    # Le média vidéo part à l'adresse publique de l'hôte, comme d'un
+    # navigateur d'Internet : la VM le dirige vers le serveur de flux de la
+    # visio (fidfh_nat, stacks/common/lib.sh), pour ce seul réseau.
+    image: mcr.microsoft.com/playwright/python:v1.66.0-noble
+    profiles: ["navigateur"]
+    init: true
+    ipc: host
+    networks: [navigateurs]
+    environment:
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./navigateur:/scenarios:ro
+      - navigateur-paquet:/root/.local
+
+networks:
+  navigateurs:
+    # Adresse fixe : c'est ce réseau que vise la traduction (fidfh_nat).
+    ipam:
+      config:
+        - subnet: 10.253.253.0/24
+
 volumes:
   client-netbird:
+  navigateur-paquet:

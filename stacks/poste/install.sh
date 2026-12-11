@@ -16,12 +16,16 @@
 #   2. le fichier hosts du conteneur : le nom public du VPN mène au proxy de
 #      la DMZ, comme pour le pair de routage de la pile « vpn » ;
 #   3. le conteneur du client NetBird, puis l'attente de sa connexion
-#      (gestion, signal, relais).
+#      (gestion, signal, relais) ;
+#   4. les navigateurs automatisés de la batterie (profil « navigateur ») :
+#      l'image officielle de Playwright, et le paquet Python qu'elle ne porte
+#      pas, installé une fois dans un volume.
 #
 # Ce que cette pile ne fait pas : elle n'ouvre aucun port (durcissement de la
 # VM, scripts/vm-hardening.sh) et ne règle rien dans NetBird — les réseaux et
 # les politiques viennent de la pile « vpn » (setup-key.sh). check.sh contrôle
-# ce qui est visible d'ici ; la batterie éprouve le reste depuis cette VM.
+# ce qui est visible d'ici ; la batterie éprouve le reste depuis cette VM : les
+# tests I (réseau interne) et V (visio : deux navigateurs, une réunion).
 #
 # Aucun secret ne s'affiche : la clé de mise en route reste dans le .env
 # (0600), et le journal du conteneur, s'il est montré, la masque.
@@ -104,5 +108,26 @@ until tunnel_pret; do
 done
 unset cle
 ok "appareil inscrit et connecté (gestion, signal, relais) : $(env_get NETBIRD_HOSTNAME)"
+
+# --- 4. Navigateurs automatisés ------------------------------------------------------
+# Le profil « navigateur » de compose.yaml : l'image officielle de Playwright,
+# qui porte Chromium mais pas le paquet Python. Celui-ci s'installe une fois,
+# dans un volume, à la version de l'image (une autre ne trouverait pas ses
+# navigateurs). Le conteneur ne tourne qu'à la demande de la batterie.
+etape "Navigateurs automatisés de la batterie (profil « navigateur »)"
+PLAYWRIGHT_VERSION=$(sed -n 's|^[[:space:]]*image: mcr.microsoft.com/playwright/python:v\([0-9.]*\)-.*|\1|p' compose.yaml | head -n 1)
+[ -n "$PLAYWRIGHT_VERSION" ] || die "version de Playwright introuvable dans compose.yaml (image du service « navigateur »)"
+docker compose --profile navigateur pull --quiet navigateur 2>/dev/null || docker compose --profile navigateur pull navigateur
+# navigateur_pret : le paquet Python de Playwright s'y importe, à la version de
+# l'image.
+navigateur_pret() {
+	docker compose --profile navigateur run --rm -T navigateur python3 -c 'import importlib.metadata as m, playwright; print(m.version("playwright"))' </dev/null 2>/dev/null | tail -n 1 | /usr/bin/grep -qx "$PLAYWRIGHT_VERSION"
+}
+if ! navigateur_pret; then
+	docker compose --profile navigateur run --rm -T navigateur python3 -m pip install --user --no-cache-dir --disable-pip-version-check "playwright==$PLAYWRIGHT_VERSION" </dev/null
+fi
+navigateur_pret || die "paquet Python de Playwright ${PLAYWRIGHT_VERSION} non importable dans le conteneur « navigateur » (docker compose --profile navigateur run --rm navigateur python3 -m pip install …)"
+ok "navigateurs prêts : Playwright ${PLAYWRIGHT_VERSION}, Chromium à caméra et microphone factices"
+echo "  hors de portée d'ici : ce que deux navigateurs y échangent — les tests V de la batterie (tests/batterie), joués depuis cette VM"
 echo "  hors de portée d'ici : ce que l appareil atteint dans la zone interne, et ce qu il n atteint pas — les tests I de la batterie (tests/batterie/interne.sh), joués depuis cette VM"
 fidfh_resume
