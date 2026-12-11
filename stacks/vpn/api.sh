@@ -101,6 +101,25 @@ for objet in objets:
 ' "$1"
 }
 
+# ids_par_nom NOM : comme id_par_nom, pour tous les objets portant ce nom (des
+# clés de mise en route créées par un essai interrompu).
+ids_par_nom() {
+	python3 -c '
+import json, sys
+try:
+    objets = json.load(sys.stdin)
+except ValueError:
+    objets = None
+if not objets:
+    sys.exit(0)
+if isinstance(objets, dict):
+    objets = [objets]
+for objet in objets:
+    if objet.get("name") == sys.argv[1] and objet.get("id"):
+        print(objet["id"])
+' "$1"
+}
+
 # regles_de_politique : les règles d une politique telle que GET la rend, mises
 # sous la forme que PUT attend (groupes par leurs identifiants, ressources par
 # les leurs), sur la sortie.

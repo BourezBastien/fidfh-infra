@@ -245,11 +245,16 @@ PRELUDE
 # rend la dernière ligne.
 i4_dans_vpn() { dans_vm "$(fidfh_ip vpn)" <<<"${I4_PRELUDE}
 $1" 2>/dev/null | tail -n 1; }
+# Les trois fonctions ci-dessous font repartir le client de l'appareil comme
+# neuf : son conteneur est supprimé, puis le volume de son état (Docker refuse
+# d'effacer le volume d'un conteneur existant, même arrêté), et il revient.
+# Chaque appel à docker compose ferme son entrée : le script arrive par elle,
+# et « stop » en lisait la suite — l'appareil restait arrêté, et l'essai
+# s'arrêtait là (vu au rodage).
 # i4_poste_inscription CLÉ : sur l'appareil, la clé de mise en route CLÉ remplace
 # la sienne dans le .env (l'ancienne est gardée, à la racine de la VM, pour la
-# fin de l'essai), l'état du client est effacé et le client repart. La clé
-# voyage dans le texte du script, lu sur son entrée standard : ni affichée, ni
-# dans les arguments d'un processus.
+# fin de l'essai). La clé voyage dans le texte du script : ni affichée, ni dans
+# les arguments d'un processus.
 i4_poste_inscription() {
 	dans_vm "$(poste_ip)" >/dev/null 2>&1 <<INSCRIPTION
 cd /opt/fidfh/poste || exit 1
@@ -257,23 +262,30 @@ cd /opt/fidfh/poste || exit 1
 umask 077
 [ -s /root/.fidfh-poste-cle-origine ] || sed -n 's/^NETBIRD_SETUP_KEY=//p' .env | tail -n 1 > /root/.fidfh-poste-cle-origine
 [ -s /root/.fidfh-poste-cle-origine ] || exit 1
+docker compose rm -sf client >/dev/null 2>&1 </dev/null
+docker volume rm fidfh-poste_client-netbird >/dev/null 2>&1 </dev/null
 env_set NETBIRD_SETUP_KEY "$1"
-docker compose stop client >/dev/null 2>&1
-docker volume rm fidfh-poste_client-netbird >/dev/null 2>&1
-docker compose up -d client >/dev/null 2>&1
+docker compose up -d client >/dev/null 2>&1 </dev/null
 INSCRIPTION
 }
 # i4_poste_retablir : la clé de mise en route d'origine revient dans le .env de
-# l'appareil, l'état du client est effacé ; l'appareil est attendu connecté.
+# l'appareil ; l'appareil est attendu connecté.
 i4_poste_retablir() {
-	texte_vm "$(poste_ip)" 'cd /opt/fidfh/poste || exit 1; . /opt/fidfh/common/lib.sh; [ -s /root/.fidfh-poste-cle-origine ] || exit 1; env_set NETBIRD_SETUP_KEY "$(head -n 1 /root/.fidfh-poste-cle-origine)"; rm -f /root/.fidfh-poste-cle-origine; docker compose stop client >/dev/null 2>&1; docker volume rm fidfh-poste_client-netbird >/dev/null 2>&1; docker compose up -d client >/dev/null 2>&1' >/dev/null
+	texte_vm "$(poste_ip)" 'cd /opt/fidfh/poste || exit 1; . /opt/fidfh/common/lib.sh; [ -s /root/.fidfh-poste-cle-origine ] || exit 1; cle=$(head -n 1 /root/.fidfh-poste-cle-origine); rm -f /root/.fidfh-poste-cle-origine; env_set NETBIRD_SETUP_KEY "$cle"; docker compose rm -sf client >/dev/null 2>&1; docker volume rm fidfh-poste_client-netbird >/dev/null 2>&1; docker compose up -d client >/dev/null 2>&1' >/dev/null
 	attendre_que poste_connecte 180
 }
 t_I4() {
 	poste_present || { absent I4 "aucune VM « poste » inscrite au VPN de test (rôle « poste », test seulement)"; return; }
+	# Un essai interrompu (batterie arrêtée en cours de route) a pu laisser
+	# l'appareil avec la clé de l'essai : il reprend d'abord son inscription.
+	if texte_vm "$(poste_ip)" '[ -s /root/.fidfh-poste-cle-origine ] && echo a-reprendre' | grep -q a-reprendre; then i4_poste_retablir; fi
 	poste_connecte || { echec I4 "appareil de test avant l'essai : $(poste_etat)"; return; }
 	local porte cle id_cle retire etat="" ouverts revient="" ouverts_apres n=0
 	porte=$(fidfh_ip vpn):443
+	# Une clé restée d'un essai interrompu (même nom) est supprimée d'abord.
+	i4_dans_vpn 'appeler GET /setup-keys
+[ "$API_CODE" = 200 ] || { echo "lecture des clés : code $API_CODE"; exit 0; }
+for id in $(ids_par_nom "'"${FIDFH_PREFIX}poste-i4"'" <<< "$RETOUR"); do appeler DELETE "/setup-keys/$id"; done' >/dev/null
 	# Une clé de mise en route à usage unique pour l'essai : une heure, un seul
 	# usage, aucun groupe automatique (l'appareil rejoint « All », comme toujours).
 	cle=$(i4_dans_vpn 'appeler POST /setup-keys "{\"name\":\"'"${FIDFH_PREFIX}"'poste-i4\",\"type\":\"one-off\",\"expires_in\":3600,\"usage_limit\":1,\"auto_groups\":[],\"revoked\":false}"
