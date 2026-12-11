@@ -39,6 +39,15 @@
 	# Journalise les requêtes de ce site vers le journal par défaut (ci-dessus).
 	log
 
+	# Décisions d'interdiction de CrowdSec, à l'adresse réelle du visiteur.
+	# Le bouncer nftables de la VM ne voit que les adresses de Cloudflare pour
+	# ce qui arrive par lui ; Caddy, lui, connaît le visiteur (client_ip_headers).
+	# Le fragment est écrit par crowdsec-interdits.sh (timer fidfh-interdits) :
+	# vide sans interdiction. Il vient avant les blocs de service : seul le
+	# premier bloc « handle » qui convient à la requête est servi (documentation
+	# Caddy, « handle »).
+	import /etc/caddy/conf/interdits.caddy
+
 	# Hors Cloudflare et hors réseaux internes : refusé. Les piles rappellent
 	# leur émetteur SSO par son nom public (depuis la DMZ), d'où les réseaux
 	# internes ; un accès direct à l'adresse IP avec un nom falsifié tombe ici.

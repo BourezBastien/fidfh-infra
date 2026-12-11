@@ -480,7 +480,7 @@ echo "banni=$avant reste=$apres"; true')
 }
 
 t_S9() {
-	local role res mauvais="" valide avant parefeu apres scan
+	local role res mauvais="" valide avant parefeu apres
 	for role in "${ROLES[@]}"; do
 		res=$(texte_vm "$(fidfh_ip "$role")" '
 valide=$(cscli bouncers list -o raw 2>/dev/null | grep -c -E ",validated,|[0-9]{4}-[0-9]{2}-[0-9]{2}T" || true)
@@ -501,12 +501,55 @@ echo "$valide $avant $parefeu $apres"; true')
 		[ "${valide:-0}" -ge 1 ] && [ "$avant" = 1 ] && [ "${parefeu:-0}" -ge 1 ] && [ "$apres" = 0 ] ||
 			mauvais="$mauvais $role(bouncers valides $valide, décision $avant, pare-feu $parefeu, reste $apres)"
 	done
-	# Un scan HTTP venu d'Internet doit donner une décision : le journal d'accès
-	# du proxy de la DMZ est lu par CrowdSec (acquis.yaml).
-	scan=$(texte_vm "$(fidfh_ip proxy)" "grep -c 'caddy' /etc/crowdsec/acquis.yaml 2>/dev/null")
+	# Un scan venu d'Internet doit être détecté, puis refusé. L'essai part de
+	# l'hôte, par Cloudflare, sur un nom proxifié (Keycloak Public : les chemins
+	# inconnus y répondent 404) — CrowdSec ne soupçonne jamais une adresse privée,
+	# un scan lancé d'une VM ne déclencherait rien. Le bouncer nftables ne voit
+	# que les adresses de Cloudflare : la décision est appliquée par le Caddy du
+	# proxy, à l'adresse réelle du visiteur (403), par son minuteur (≤ 1 min).
+	# La décision est levée à la fin : l'hôte ne reste pas interdit à lui-même.
 	[ -z "$mauvais" ] || { echec S9 "$mauvais"; return; }
-	[ "${scan:-0}" -ge 1 ] || { echec S9 "bouncers et décisions corrects sur les 9 VM ; aucun journal HTTP lu par CrowdSec sur le proxy : un scan n y est pas détecté"; return; }
-	ok_test S9 "CrowdSec : bouncer valide et décision de test appliquée puis levée sur les 9 VM ; journal du proxy lu (scan HTTP détectable)"
+	local ma_ip alertes_avant alertes_apres decision refuse sert n
+	ma_ip=$(curl -s -m 10 https://api.ipify.org || true)
+	[[ ${ma_ip:-} =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echec S9 "bouncers et décisions corrects sur les 9 VM ; adresse publique de l hôte inconnue : le scan venu d Internet n est pas éprouvé"; return; }
+	alertes_avant=$(dans_vm_args "$(fidfh_ip proxy)" "$ma_ip" 2>/dev/null <<'COMTE'
+cscli alerts list -o json 2>/dev/null | python3 -c 'import json, sys; print(sum(1 for a in json.load(sys.stdin) if (a.get("source") or {}).get("value") == sys.argv[1]))' "$1"
+COMTE
+)
+	for p in /.env /.git/config /wp-config.php /phpmyadmin/ /admin/config.php /backup.sql /config.json /.aws/credentials; do
+		curl -s -o /dev/null -m 15 "https://$(fidfh_fqdn id)$p" || true
+	done
+	refuse=000
+	n=0
+	until [ "$refuse" = 403 ]; do
+		refuse=$(code_chemin "https://$(fidfh_fqdn id)/")
+		n=$((n + 1))
+		[ "$n" -lt 11 ] || break
+		sleep 10
+	done
+	decision=$(dans_vm_args "$(fidfh_ip proxy)" "$ma_ip" 2>/dev/null <<'COMTE'
+cscli decisions list -o json 2>/dev/null | python3 -c 'import json, sys; d = [x for x in json.load(sys.stdin) if (x.get("source") or {}).get("value") == sys.argv[1] and not x.get("simulated")]; print(len(d))' "$1"
+COMTE
+)
+	alertes_apres=$(dans_vm_args "$(fidfh_ip proxy)" "$ma_ip" 2>/dev/null <<'COMTE'
+cscli alerts list -o json 2>/dev/null | python3 -c 'import json, sys; print(sum(1 for a in json.load(sys.stdin) if (a.get("source") or {}).get("value") == sys.argv[1] and not a.get("simulated")))' "$1"
+COMTE
+)
+	dans_vm_args "$(fidfh_ip proxy)" "$ma_ip" >/dev/null 2>&1 <<'LEVEE'
+cscli decisions delete --ip "$1" >/dev/null 2>&1 || true
+LEVEE
+	# La levée passe par le même minuteur : la page doit de nouveau être servie.
+	sert=non
+	n=0
+	until [ "$(code_chemin "https://$(fidfh_fqdn id)/")" != 403 ]; do
+		n=$((n + 1))
+		[ "$n" -lt 11 ] || break
+		sleep 10
+	done
+	[ "$n" -lt 11 ] && sert=oui
+	[[ "$alertes_apres" =~ ^[0-9]+$ ]] && [ "$alertes_apres" -gt "${alertes_avant:-0}" ] && [ "${decision:-0}" -ge 1 ] && [ "$refuse" = 403 ] && [ "$sert" = oui ] &&
+		ok_test S9 "CrowdSec : bouncer valide et décision de test appliquée puis levée sur les 9 VM ; un scan venu d Internet par Cloudflare est détecté ($alertes_apres alerte(s)), refusé (403), puis de nouveau servi après levée" ||
+		echec S9 "scan depuis l hôte par Cloudflare : alertes ${alertes_avant:-?} → ${alertes_apres:-?}, décisions ${decision:-?}, code après $refuse (403 attendu), servi après levée : $sert${mauvais:+ ; $mauvais}"
 }
 
 # === Réseau et pare-feu ===========================================================

@@ -33,6 +33,11 @@ env_set KEYCLOAK_ADMIN_CIDRS 100.64.0.0/10
 
 # --- Certificat du joker ------------------------------------------------------
 mkdir -p conf
+# Fragment des décisions de CrowdSec, importé par le Caddyfile : il doit
+# exister avant le premier chargement de Caddy (vide : aucune interdiction).
+# crowdsec-interdits.sh le réécrit quand la liste change.
+[ -f conf/interdits.caddy ] ||
+	echo "# Écrit par crowdsec-interdits.sh (timer fidfh-interdits) : ne rien y écrire." > conf/interdits.caddy
 if [ -n "${CF_API_TOKEN:-}" ]; then
 	env_set CF_API_TOKEN "$CF_API_TOKEN"
 	env_set TLS_MODE dns-01
@@ -137,6 +142,18 @@ CONF
 cscli hub update >/dev/null 2>&1 || true
 cscli collections install crowdsecurity/caddy >/dev/null 2>&1 ||
 	die "installation des scénarios HTTP de CrowdSec refusée (hub injoignable ?)"
+# Le scénario de parcours (« http-crawl-non_statics ») est en simulation. Il
+# interdit quatre heures quiconque demande 40 pages dynamiques distinctes d'un
+# même site en 20 s ; le bureau de Frappe (de nombreux appels d'API distincts
+# au chargement d'une page) peut y ressembler. L'alerte reste — elle se lit,
+# marquée « simulé » —, l'interdiction non, le temps de savoir sur les journaux
+# réels s'il se déclenche pour de faux. Les autres scénarios HTTP (fichiers
+# sensibles, sondes de pages absentes, interfaces d'administration, failles
+# connues) interdisent pour de vrai.
+if ! /usr/bin/grep -q 'crowdsecurity/http-crawl-non_statics' /etc/crowdsec/simulation.yaml 2>/dev/null; then
+	cscli simulation enable crowdsecurity/http-crawl-non_statics >/dev/null ||
+		die "mise en simulation du scénario de parcours refusée"
+fi
 # La configuration est contrôlée avant le redémarrage (le durcissement de la
 # VM fait de même) : un fichier refusé arrête ici.
 if ! crowdsec -c /etc/crowdsec/config.yaml -t -error >/dev/null 2>/tmp/fidfh-crowdsec-test.txt; then
@@ -177,6 +194,39 @@ until read -r lus analyses <<<"$(compteurs_crowdsec)" && [ "${lus:-0}" -ge 1 ] &
 	sleep 2
 done
 echo "  l'agent lit le journal d'accès de Caddy (requête d'essai : $lus lue, $analyses analysée) ; scénarios HTTP du hub installés"
+
+# --- Décisions appliquées par Caddy ---------------------------------------------
+# Ce qui arrive par Cloudflare vient des adresses de Cloudflare : le bouncer
+# nftables n'y peut rien. Caddy connaît l'adresse réelle du visiteur ; un
+# passage chaque minute écrit les adresses interdites dans le fragment qu'il
+# importe (crowdsec-interdits.sh). Un premier passage maintenant.
+cat > /etc/systemd/system/fidfh-interdits.service <<'CONF'
+[Unit]
+Description=FIDFH : decisions de CrowdSec appliquees par le Caddy du proxy
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/fidfh/proxy/crowdsec-interdits.sh
+CONF
+cat > /etc/systemd/system/fidfh-interdits.timer <<'CONF'
+[Unit]
+Description=FIDFH : decisions de CrowdSec appliquees par le Caddy du proxy, chaque minute
+
+[Timer]
+OnStartupSec=30
+OnUnitActiveSec=60
+AccuracySec=10
+
+[Install]
+WantedBy=timers.target
+CONF
+systemctl daemon-reload
+systemctl enable --now fidfh-interdits.timer >/dev/null 2>&1
+bash crowdsec-interdits.sh
+if ! systemctl is-active fidfh-interdits.timer >/dev/null; then
+	die "le minuteur des décisions CrowdSec (fidfh-interdits.timer) n est pas actif"
+fi
+echo "  minuteur actif ; décisions de CrowdSec appliquées par Caddy à l'adresse réelle du visiteur"
 
 etape "Contrôles"
 code=$(requete "http://127.0.0.1/" -o /dev/null -w '%{http_code}')

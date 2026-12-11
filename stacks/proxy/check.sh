@@ -86,4 +86,27 @@ if [ "$n" -lt 8 ]; then
 else
 	ko "la requête d'essai n est pas lue ni analysée par CrowdSec (lues : $avant_lus → $lus, analysées : $avant_analyses → $analyses)"
 fi
+# --- Décisions de CrowdSec appliquées par Caddy ---------------------------------
+# Ce qui arrive par Cloudflare vient des adresses de Cloudflare : seul Caddy
+# connaît l'adresse réelle du visiteur. La liste qu'il sert (fragment importé
+# par le Caddyfile) doit être celle des décisions actives, au minuteur près.
+systemctl is-active fidfh-interdits.timer >/dev/null 2>&1 &&
+	ok "minuteur des décisions CrowdSec actif (fidfh-interdits.timer)" ||
+	ko "minuteur des décisions CrowdSec inactif (fidfh-interdits.timer : install.sh)"
+/usr/bin/grep -q 'crowdsecurity/http-crawl-non_statics' /etc/crowdsec/simulation.yaml 2>/dev/null &&
+	ok "scénario de parcours en simulation (alertes sans interdiction : bureau Frappe)" ||
+	ko "scénario de parcours « http-crawl-non_statics » hors simulation (install.sh : cscli simulation enable)"
+en_liste() { bash crowdsec-interdits.sh --liste | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ' | sed 's/ $//'; }
+servie() { sed -n 's/^@interdit client_ip //p' conf/interdits.caddy | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ' | sed 's/ $//'; }
+n=0
+until [ "$(en_liste)" = "$(servie)" ]; do
+	n=$((n + 1))
+	[ "$n" -lt 10 ] || break
+	sleep 10
+done
+if [ "$n" -lt 10 ]; then
+	ok "liste servie par Caddy = décisions de CrowdSec actives ($(servie | wc -w) adresse(s) ; Caddyfile valide : $(docker compose exec -T caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1 && echo oui || echo non))"
+else
+	ko "la liste servie par Caddy (« $(servie) ») n est pas celle des décisions (« $(en_liste) ») : relancer install.sh (journal : systemctl status fidfh-interdits)"
+fi
 fidfh_resume
