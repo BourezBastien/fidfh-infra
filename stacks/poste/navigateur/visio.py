@@ -425,11 +425,16 @@ def scenario_visiteur(a, _mdp):
 			page.wait_for_url(lambda u: "/realms/" in urlsplit(u).path, timeout=45000)
 			compte["renvoie"] = True
 		except Exception as erreur:  # noqa: BLE001 - le compte rendu dit où
-			# Sans renvoi : une page d'erreur claire (salle inexistante),
-			# sans moyen d'entrer, vaut renvoi ; une salle rejouable par un
+			# Sans renvoi : la page de connexion du site (« Sign in with
+			# Keycloak ») ou une page d'erreur claire vaut renvoi — aucun
+			# moyen d'entrer, aucune session ; une salle rejouable par un
 			# visiteur est un défaut.
 			visible = re.sub(r"\s+", " ", page.evaluate("() => document.body.innerText"))
-			expli = re.search(r"not found|does not exist|introuvable|n'existe pas", visible, re.I)
+			expli = re.search(
+				r"sign in with keycloak|not found|does not exist|introuvable|n'existe pas",
+				visible,
+				re.I,
+			)
 			rejouable = page.get_by_placeholder("John Doe").count() > 0
 			compte["renvoie"] = bool(expli) and not rejouable
 			journal(
