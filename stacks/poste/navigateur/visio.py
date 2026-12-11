@@ -135,7 +135,7 @@ def api(page, chemin, corps=None, methode=None):
 			const f = window.frappe || {};
 			const csrf = f.csrf_token || (f.boot && f.boot.csrf_token) || '';
 			const r = await fetch(chemin, {
-				method: methode || (corps === null ? 'POST' : 'GET'),
+				method: methode || (corps === null ? 'GET' : 'POST'),
 				headers: {'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': csrf, 'Accept': 'application/json'},
 				body: corps === null ? undefined : JSON.stringify(corps),
 				credentials: 'same-origin',
