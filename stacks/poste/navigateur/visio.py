@@ -484,8 +484,17 @@ def scenario_interne(a, mdp):
 			page_v.wait_for_url(lambda u: "/realms/" in urlsplit(u).path, timeout=45000)
 			compte["page_invite_renvoie"] = True
 		except Exception as erreur:  # noqa: BLE001 - le compte rendu dit où
-			compte["page_invite_renvoie"] = "/realms/" in urlsplit(page_v.url).path
-			journal("lien d invité de la visio interne : %s" % str(erreur)[:160])
+			# Sans renvoi : la page de connexion du site (« Sign in with
+			# Keycloak »), où le visiteur reste sans compte et sans moyen
+			# d'entrer, vaut renvoi ; une salle rejouable est un défaut.
+			visible = re.sub(r"\s+", " ", page_v.evaluate("() => document.body.innerText"))
+			expli = re.search(r"sign in with keycloak|not found|does not exist", visible, re.I)
+			rejouable = page_v.get_by_placeholder("John Doe").count() > 0
+			compte["page_invite_renvoie"] = bool(expli) and not rejouable
+			journal(
+				"lien d invité de la visio interne : %s ; page « %s »"
+				% (str(erreur)[:120], visible[:140])
+			)
 		v.close()
 	except Exception as erreur:  # noqa: BLE001 - le compte rendu dit où
 		compte["erreur"] = sans(mdp, erreur)[:300]
