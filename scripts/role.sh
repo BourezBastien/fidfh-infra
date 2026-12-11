@@ -13,7 +13,10 @@
 # (scripts/vm-hardening.sh), installe Docker et les briques communes
 # (stacks/common), copie la pile (stacks/<pile>), apporte les secrets
 # partagés, exécute install.sh puis check.sh dans la VM. Relancée, met à
-# jour sans recréer la VM.
+# jour sans recréer la VM. La mémoire et les processeurs de la table des
+# machines (stacks/common/lib.sh, fidfh_params) s'appliquent au démarrage : si
+# l'un des deux change, la commande redémarre la VM en fin de passage et rejoue
+# ses contrôles — elle ne rend la main qu'avec une machine conforme.
 #
 # Ordre conseillé : keycloak et vpn d'abord (ils génèrent les secrets des
 # clients SSO des autres piles), puis les applications.
@@ -97,28 +100,38 @@ if ! qm status "$VMID" >/dev/null 2>&1; then
 else
 	# Processeur de l'hôte, comme à la création (vm-create.sh) : les VM d'avant
 	# ce réglage ont le défaut « kvm64 », sans AES-NI ni x86-64-v2. Pris en
-	# compte au prochain démarrage de la VM.
-	if [ "$(qm config "$VMID" | awk '$1 == "cpu:" { print $2 }')" != host ]; then
-		etape "Processeur de la VM : passé à celui de l'hôte (appliqué au prochain démarrage)"
-		qm set "$VMID" --cpu host >/dev/null
-	fi
-	# La mémoire suit aussi la table : une VM créée avant un changement de la
-	# table gardait l'ancienne valeur (vu au rodage : 4096 Mio pour deux bancs
-	# Frappe et un swap plein, la table en prévoyant 6144). Un réglage qu'une VM
-	# en marche ne reçoit pas en chaud reste en attente jusqu'à son prochain
-	# démarrage : elle n'est pas redémarrée pour autant.
-	memoire=$(qm config "$VMID" | awk '$1 == "memory:" { print $2 }')
-	if [ "$memoire" != "$MEM" ]; then
-		etape "Mémoire de la VM : ${memoire} → ${MEM} Mio (la table des machines ; prise en compte au prochain redémarrage)"
-		qm set "$VMID" --memory "$MEM" >/dev/null
-	fi
-	# Les processeurs suivent la table de la même façon.
-	coeurs=$(qm config "$VMID" | awk '$1 == "cores:" { print $2 }')
-	if [ "$coeurs" != "$CORES" ]; then
-		etape "Processeurs de la VM : ${coeurs} → ${CORES} (la table des machines ; prise en compte au prochain redémarrage)"
-		qm set "$VMID" --cores "$CORES" >/dev/null
-	fi
+	# compte au démarrage : « redemarrage », en fin de commande.
 	etat=$(qm status "$VMID" | awk '{print $2}')
+	if [ "$(qm config "$VMID" | awk '$1 == "cpu:" { print $2 }')" != host ]; then
+		etape "Processeur de la VM : passé à celui de l'hôte (appliqué au démarrage)"
+		qm set "$VMID" --cpu host >/dev/null
+		[ "$etat" != running ] || redemarrage=1
+	fi
+	# La mémoire et les processeurs suivent la table. Ce qui se compare, c'est
+	# ce que la VM a EN MARCHE (« qm status --verbose »), non sa configuration :
+	# celle-ci porte aussitôt le changement, qui ne s'applique qu'au démarrage.
+	# Comparée à sa configuration, une VM semblait conforme (vu au rodage : deux
+	# bancs Frappe restés trois jours à 4096 Mio, l'échange plein, la table et la
+	# configuration en prévoyant 6144). Arrêtée, elle est comparée à sa
+	# configuration : son démarrage, plus bas, applique celui-ci.
+	if [ "$etat" = running ]; then
+		# maxmem : en octets.
+		memoire=$(( $(qm status "$VMID" --verbose | awk '$1 == "maxmem:" { print $2 }') / 1048576 ))
+		coeurs=$(qm status "$VMID" --verbose | awk '$1 == "cpus:" { print $2 }')
+	else
+		memoire=$(qm config "$VMID" | awk '$1 == "memory:" { print $2 }')
+		coeurs=$(qm config "$VMID" | awk '$1 == "cores:" { print $2 }')
+	fi
+	if [ "$memoire" != "$MEM" ]; then
+		etape "Mémoire de la VM : ${memoire} → ${MEM} Mio (la table des machines ; appliquée par le redémarrage en fin de commande)"
+		qm set "$VMID" --memory "$MEM" >/dev/null
+		[ "$etat" != running ] || redemarrage=1
+	fi
+	if [ "$coeurs" != "$CORES" ]; then
+		etape "Processeurs de la VM : ${coeurs} → ${CORES} (la table des machines ; appliqués par le redémarrage en fin de commande)"
+		qm set "$VMID" --cores "$CORES" >/dev/null
+		[ "$etat" != running ] || redemarrage=1
+	fi
 	# Taille actuelle du disque virtuel (Gio), lue de sa ligne « scsi0: ».
 	actuel=$(qm config "$VMID" | awk '$1 == "scsi0:" { print $2 }' | sed -n 's/.*size=\([0-9]\{1,9\}\)G.*/\1/p')
 	if [ "$etat" != running ]; then
@@ -350,6 +363,41 @@ if [ "$ROLE" = vpn ]; then
 	else
 		rm -f "$pour"
 	fi
+fi
+
+# La mémoire et les processeurs de la table ne s'appliquent qu'au démarrage :
+# la commande ne rend la main qu'avec une machine conforme — redémarrage
+# propre, puis les contrôles de nouveau. Les piles reprennent seules (Docker
+# relance leurs conteneurs ; le disque est déverrouillé par Clevis → Tang).
+if [ "${redemarrage:-0}" = 1 ]; then
+	etape "Redémarrage de la VM : la mémoire ou les processeurs de la table des machines s'appliquent au démarrage"
+	qm reboot "$VMID" >/dev/null
+	# Elle doit d'abord s'arrêter : tant qu'elle répond, le redémarrage n'a pas
+	# eu lieu, et ses contrôles tourneraient sur l'ancienne taille.
+	sleep 10
+	n=0
+	arrets=0
+	while [ "$arrets" -lt 2 ]; do
+		if vm_ssh true >/dev/null 2>&1; then arrets=0; else arrets=$((arrets + 1)); fi
+		n=$((n + 1))
+		[ "$n" -lt 36 ] || die "la VM ne s est pas arrêtée en 3 min (qm reboot $VMID) : la nouvelle taille n est pas appliquée"
+		sleep 5
+	done
+	n=0
+	until vm_ssh true >/dev/null 2>&1; do
+		n=$((n + 1))
+		[ "$n" -lt 42 ] || die "la VM ne répond pas après son redémarrage : déverrouillage ou cloud-init en cause. Console : qm terminal $VMID"
+		sleep 10
+	done
+	for pile in "${PILES[@]}"; do
+		etape "Contrôles de la pile $pile après le redémarrage (check.sh, dans la VM)"
+		if ! vm_ssh "sh -c 'cd /opt/fidfh/$pile && bash check.sh'"; then
+			# Les conteneurs reprennent encore : un second essai.
+			etape "Contrôles de $pile : nouvel essai dans 30 s, le temps que les conteneurs reprennent"
+			sleep 30
+			vm_ssh "sh -c 'cd /opt/fidfh/$pile && bash check.sh'"
+		fi
+	done
 fi
 
 etape "Terminé : $NAME ($VMID, $IP) — $(fidfh_apps "$ROLE")"
