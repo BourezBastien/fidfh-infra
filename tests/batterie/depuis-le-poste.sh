@@ -290,7 +290,9 @@ printf '%-4s %-7s %s\n' "R2" "$etat_R2" "$detail_R2"
 if [ $# -ge 1 ]; then
 	fichier=$1
 	hote=${FIDFH_HOTE:-bastien@$IP_PUBLIQUE}
-	ssh_base=(-i "$HOME/.ssh/fidfh_termius_pasted" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30)
+	# La clé du poste : même variable et même défaut que
+	# scripts/prod-depuis-le-poste.sh (FIDFH_CLE_SSH).
+	ssh_base=(-i "${FIDFH_CLE_SSH:-$HOME/.ssh/fidfh_ed25519}" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30)
 	chemin_q=$(printf '%q' "$fichier")
 	if ! ssh "${ssh_base[@]}" "$hote" "sudo -n test -f $chemin_q"; then
 		dire "ERREUR : fichier absent sur l'hôte : $fichier (créé par la batterie, FIDFH_PASSE)"

@@ -25,6 +25,10 @@ dans cet ordre.
 Avant toute chose, clonez ce dépôt sur votre poste (ou mettez-le à jour) :
 les gestes se lancent depuis son dossier, dans Git Bash.
 
+Ils rejoignent l'hôte par SSH avec votre clé : `~/.ssh/fidfh_ed25519` par
+défaut, ou celle que vous nommez dans `FIDFH_CLE_SSH` — dans les deux cas une
+clé autorisée pour `bastien` sur l'hôte.
+
 ## Le premier geste : la feuille des identifiants
 
 Chaque machine et chaque pile a tiré ses secrets au hasard. Cette commande les
