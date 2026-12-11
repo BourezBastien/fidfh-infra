@@ -12,6 +12,13 @@ permissions:
   contents: read
   packages: write
 
+# Un seul passage à la fois : un envoi plus récent remplace le passage en cours
+# (les deux tâches exportent leur cache d'étapes vers le même dépôt GitHub, et
+# deux exports concurrents d'un même cache font échouer l'un des deux).
+concurrency:
+  group: images-frappe-${{ github.ref }}
+  cancel-in-progress: true
+
 # Deux images, du même Containerfile (deux cibles), sur le même contexte
 # épinglé de frappe_docker :
 #   build        fidfh-frappe:v16.64.0 — Frappe v16, payments, lms, raven

@@ -288,11 +288,18 @@ ARG APPS_A_VERIFIER="frappe suite fidfh_sso"
 
 # Apply group permissions after app installation and cleanup, before the runtime COPY.
 # DMZ: « bench init » clone la branche de développement, puis on se place au
-# commit épinglé (GitHub sert un commit par son empreinte) et ses ressources
-# sont reconstruites plus bas : celles de « bench init » sont celles de la
-# tête de la branche, qui n'est pas le commit épinglé. Le retrait se fait depuis
-# l'adresse du dépôt, non depuis le nom que « bench init » donne à ce dépôt
-# (« upstream » : « origin », le nom habituel, n'existe pas — vu à la construction).
+# commit épinglé (GitHub sert un commit par son empreinte). Ses ressources sont
+# reconstruites plus bas : celles que « bench init » aurait construites sont
+# celles de la tête de la branche, qui n'est pas le commit épinglé (--skip-assets).
+# Le retrait se fait depuis l'adresse du dépôt, non depuis le nom que
+# « bench init » donne à ce dépôt (« upstream » : « origin », le nom habituel,
+# n'existe pas — vu à la construction).
+# DMZ: les dépendances Node de Frappe sont celles de son verrou (yarn.lock).
+# « bench init » installe donc celles de la tête de la branche, qui ne sont pas
+# celles du commit épinglé : la construction n'en réinstalle pas d'office tant
+# que node_modules existe, et échouait à résoudre « bootstrap », que la tête
+# n'exige plus (vu à la construction). Elles sont réinstallées du verrou du
+# commit épinglé, sous le même règlement strict (--frozen-lockfile).
 RUN test -n "${FRAPPE_COMMIT}" || { echo "DMZ : FRAPPE_COMMIT est requis (40 caractères hexadécimaux)" >&2; exit 1; } \
   && test "${#FRAPPE_COMMIT}" = 40 \
   && bench init \
@@ -301,6 +308,7 @@ RUN test -n "${FRAPPE_COMMIT}" || { echo "DMZ : FRAPPE_COMMIT est requis (40 car
     --no-procfile \
     --no-backups \
     --skip-redis-config-generation \
+    --skip-assets \
     --verbose \
     /home/frappe/frappe-bench && \
   cd /home/frappe/frappe-bench && \
@@ -309,7 +317,9 @@ RUN test -n "${FRAPPE_COMMIT}" || { echo "DMZ : FRAPPE_COMMIT est requis (40 car
   git fetch --depth 1 ${FRAPPE_PATH} ${FRAPPE_COMMIT} && \
   { git rev-parse --verify --quiet "${FRAPPE_COMMIT}^{commit}" >/dev/null || { echo "DMZ : commit ${FRAPPE_COMMIT} absent du dépôt Frappe" >&2; exit 1; }; } && \
   git checkout -q ${FRAPPE_COMMIT} && \
-  { test "$(git rev-parse HEAD)" = "${FRAPPE_COMMIT}" || { echo "DMZ : Frappe n est pas au commit épinglé : $(git rev-parse HEAD)" >&2; exit 1; }; }
+  { test "$(git rev-parse HEAD)" = "${FRAPPE_COMMIT}" || { echo "DMZ : Frappe n est pas au commit épinglé : $(git rev-parse HEAD)" >&2; exit 1; }; } && \
+  rm -rf node_modules && \
+  yarn install --frozen-lockfile --non-interactive
 
 # DMZ: Suite (la visio Meet, Drive, Writer, Sheets, Slides) se construit avec
 # pnpm : verrou pnpm, espaces de travail, paquet local « @suite/collab-client ».
