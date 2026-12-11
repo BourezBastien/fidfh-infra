@@ -22,9 +22,10 @@
 #
 # Secrets : la phrase de passe LUKS de secours et le mot de passe de bastien
 # sont tirés au hasard et écrits dans /root/fidfh/vms/<nom>.txt (0600), jamais
-# affichés ni jamais écrits dans Git. En production, Bastien remplacera la
-# phrase de secours par la sienne (cryptsetup luksChangeKey en session SSH
-# root, phrase saisie au clavier).
+# affichés ni jamais écrits dans Git. Ils restent tels quels, test compris :
+# ce sont des phrases fortes, rangées par l'administrateur dans son gestionnaire
+# (feuille des identifiants du poste) ; les fichiers restent en 0600 sur l'hôte
+# — le chiffrement des VM protège du disque retiré, pas d'un hôte compromis.
 # Clés SSH : les clés publiques autorisées pour bastien sur l'hôte sont
 # injectées aux VM ; le poste de Bastien se connecte avec sa clé habituelle.
 
@@ -421,8 +422,8 @@ echo "  VM déverrouillée, SSH par clé et sudo sans mot de passe : OK sur $IP"
 # --- 8. Secrets consignés sur l'hôte -------------------------------------------
 {
 	echo "# VM $NAME (vmid $VMID) — créée le $(date '+%Y-%m-%d %H:%M')"
-	echo "# Phrase de passe LUKS de secours (slot initial ; à remplacer par la tienne"
-	echo "# en production : cryptsetup luksChangeKey en root dans la VM)."
+	echo "# Phrase de passe LUKS de secours (slot initial ; à ranger dans le"
+	echo "# gestionnaire de mots de passe : feuille des identifiants du poste)."
 	echo "luks_passphrase=$PASSPHRASE"
 	echo "# Mot de passe du compte bastien (SSH est aux clés ; sert en console)."
 	echo "bastien_password=$BASTIEN_PASS"
