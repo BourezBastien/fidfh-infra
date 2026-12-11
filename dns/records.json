@@ -9,6 +9,46 @@
   },
   {
     "type": "A",
+    "name": "extranet.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": true,
+    "ttl": 1,
+    "comment": "Extranet Open Intranet (DMZ 10.30.0.30), via le Caddy de la DMZ"
+  },
+  {
+    "type": "A",
+    "name": "formations.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": true,
+    "ttl": 1,
+    "comment": "Formations LMS Frappe (DMZ 10.30.0.20), via le Caddy de la DMZ"
+  },
+  {
+    "type": "A",
+    "name": "chat.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": true,
+    "ttl": 1,
+    "comment": "Chat Raven (DMZ 10.30.0.20), via le Caddy de la DMZ"
+  },
+  {
+    "type": "A",
+    "name": "visio.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": true,
+    "ttl": 1,
+    "comment": "Visio Suite Meet (DMZ 10.30.0.20), via le Caddy de la DMZ"
+  },
+  {
+    "type": "A",
+    "name": "sfu.fidfh.org",
+    "content": "213.246.57.151",
+    "proxied": false,
+    "ttl": 1,
+    "comment": "SFU de la visio (DMZ 10.30.0.40) ; sans proxy : WebSocket et UDP 40000-40003"
+  },
+  {
+    "type": "A",
     "name": "vpn.fidfh.org",
     "content": "213.246.57.151",
     "proxied": false,

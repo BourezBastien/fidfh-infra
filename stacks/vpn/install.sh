@@ -156,10 +156,11 @@ sed -i '/^FIDFH_IP_INTRANET=/d; /^FIDFH_IP_SUITE=/d; /^FIDFH_IP_MONITORING=/d' .
 [ -n "$(env_get NETBIRD_STUN)" ] || env_set NETBIRD_STUN "stun:stun.netbird.io:443"
 
 # --- Jeton Cloudflare --------------------------------------------------------
-# Facultatif : sans lui, le joker des noms internes est émis par l'autorité
-# locale de Caddy, reconnue des seuls clients qui ont sa racine (role.sh la
-# relève et l'apporte aux autres machines). Avec lui, défi DNS-01. L'environnement
-# d'abord (role.sh peut l'apporter), le .env ensuite.
+# En test, facultatif : sans lui, le joker des noms internes est émis par
+# l'autorité locale de Caddy, reconnue des seuls clients qui ont sa racine
+# (role.sh la relève et l'apporte aux autres machines). En production, requis
+# (voir plus bas). Avec lui, défi DNS-01. L'environnement d'abord (role.sh peut
+# l'apporter), le .env ensuite.
 if [ -z "$(env_get CF_API_TOKEN)" ] && [ -n "${CF_API_TOKEN:-}" ]; then
 	env_set CF_API_TOKEN "$CF_API_TOKEN"
 fi
@@ -174,6 +175,12 @@ if [ -n "$(env_get CF_API_TOKEN)" ]; then
 	} > conf/tls.caddy
 	echo "  certificat des noms internes : DNS-01 Cloudflare (reconnu de tous)"
 else
+	# En production, les noms internes sont servis aux navigateurs des pairs :
+	# un certificat d'autorité locale exigerait d'installer sa racine sur chaque
+	# appareil. Le jeton est requis, comme sur le proxy de la DMZ. En test seul,
+	# l'autorité locale remplace (racine relevée par role.sh dans le faisceau).
+	[ "$FIDFH_ENV" = test ] ||
+		die "le jeton Cloudflare manque : requis en production (les noms internes seraient servis avec un certificat que les navigateurs refusent)"
 	env_set CF_API_TOKEN ""
 	env_set TLS_MODE interne
 	{
