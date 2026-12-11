@@ -29,29 +29,31 @@ cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 FRAGMENT=conf/interdits.caddy
 umask 022
 
-# Adresses (ou plages) qui ont une décision d'interdiction active. Les alertes
-# en simulation n'ont pas de décision ; une sortie illisible ne change rien.
+# Adresses (ou plages) qui ont une décision d'interdiction active. La sortie de
+# cscli est une liste d'alertes, chacune portant ses décisions (CrowdSec 1.8.3).
+# Les alertes en simulation n'ont pas de décision ; une sortie illisible ne
+# change rien.
 interdits=$(cscli decisions list -o json 2>/dev/null | python3 -c '
 import ipaddress, json, sys
 try:
-    decisions = json.load(sys.stdin)
+    alertes = json.load(sys.stdin)
 except ValueError:
     sys.exit(3)
-if not isinstance(decisions, list):
+if not isinstance(alertes, list):
     sys.exit(3)
 adresses = set()
-for decision in decisions:
-    source = decision.get("source") or {}
-    if decision.get("simulated") or decision.get("type") != "ban":
-        continue
-    if source.get("scope") not in ("Ip", "Range"):
-        continue
-    valeur = (source.get("value") or "").strip()
-    try:
-        reseau = ipaddress.ip_network(valeur, strict=False)
-    except ValueError:
-        continue
-    adresses.add(str(reseau) if reseau.num_addresses > 1 else str(reseau.network_address))
+for alerte in alertes:
+    for decision in alerte.get("decisions") or []:
+        if decision.get("simulated") or decision.get("type") != "ban":
+            continue
+        if decision.get("scope") not in ("Ip", "Range"):
+            continue
+        valeur = (decision.get("value") or "").strip()
+        try:
+            reseau = ipaddress.ip_network(valeur, strict=False)
+        except ValueError:
+            continue
+        adresses.add(str(reseau) if reseau.num_addresses > 1 else str(reseau.network_address))
 print(" ".join(sorted(adresses)))
 ') || exit 0
 [ "${1:-}" != --liste ] || { echo "$interdits"; exit 0; }
