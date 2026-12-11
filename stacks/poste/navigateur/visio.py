@@ -36,7 +36,9 @@ from playwright.sync_api import sync_playwright
 APERCU = "Ready to join?"
 REJOINDRE = re.compile(r"^(Join meeting|Switch here)$")
 EN_ATTENTE = "Waiting to be admitted"
-REFUSE_PAR_HOTE = "Entry denied"
+# Le texte que la suite de tests de Suite attend après un refus de l'hôte
+# (e2e/meet/specs/restricted-meeting.spec.ts) : le toast du frontal déployé.
+REFUSE_PAR_HOTE = "The host denied your join request"
 # Message de la prévision quand la session d'un invité est close (bannie,
 # refusée, expirée).
 BANNI = "You can’t join this meeting."
