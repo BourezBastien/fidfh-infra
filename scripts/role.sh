@@ -27,6 +27,13 @@
 # Aucun secret n'est affiché : ceux que génère une pile restent dans la VM
 # (son .env, 0600, disque chiffré), et les secrets partagés transitent de
 # l'hôte à la VM par SSH, sans passer par une sortie.
+#
+# Le magasin de certificats de Caddy des piles « proxy » et « vpn » survit à
+# la machine : relevé sur l'hôte à la fin d'un passage, remis à un magasin
+# vide avant l'installation (secrets/<environnement>/caddy-<rôle>.tgz). Let's
+# Encrypt ne donne que cinq certificats d'un même jeu de noms par 168 h : une
+# machine recréée en demanderait un nouveau, et au sixième elle attendrait
+# une semaine.
 
 # -E : le piège ERR entre dans les fonctions (vm_ssh) et les sous-shells. Sans
 # lui, un appel qui échoue dans une fonction arrête le script sans le dire.
@@ -315,6 +322,33 @@ apporter_faisceau() {
 }
 apporter_faisceau
 
+# Le magasin de certificats de Caddy des piles « proxy » et « vpn » (volume
+# fidfh-<pile>_caddy_data, monté en /data) survit à la machine : relevé sur
+# l'hôte à la fin d'un passage (relever_magasin), remis à un magasin vide
+# avant l'installation. Let's Encrypt ne donne que cinq certificats d'un même
+# jeu de noms par 168 h : une machine recréée — un Caddy au magasin vide — en
+# demande un nouveau, et au sixième elle attend une semaine (vu le 2026-12-11
+# sur une VM vpn de test neuve : « too many certificates (5) already issued
+# for this exact set of identifiers in the last 168h0m0s » ; plus aucun nom
+# interne ne répondait). Avec son magasin, Caddy sert le certificat relevé et
+# ne le renouvelle qu'à l'échéance. L'archive tient des clés privées : elle
+# vit avec les secrets de l'environnement, en 0600, et ne s'affiche pas.
+MAGASIN="/var/lib/docker/volumes/fidfh-${PILE_PRINCIPALE}_caddy_data/_data/caddy"
+magasin_plein() { vm_ssh "sh -c 'ls $MAGASIN/certificates/*/*.crt >/dev/null 2>&1'"; }
+remettre_magasin() {
+	case "$ROLE" in proxy | vpn) ;; *) return 0 ;; esac
+	[ -f "$SECRETS_DIR/caddy-$ROLE.tgz" ] || return 0
+	if magasin_plein; then return 0; fi
+	etape "Magasin de certificats de Caddy : remis à la VM (relevé d'un passage précédent ; non affiché)"
+	# Le volume naît du premier « docker compose up » : son dossier est posé
+	# d'avance, avec son contenu, et Docker le prend tel quel. Un magasin mal
+	# remis n'arrête pas la commande : Caddy en demanderait un certificat, et
+	# les contrôles de la pile diraient s'il ne l'a pas obtenu.
+	vm_ssh "sh -c 'mkdir -p $MAGASIN && tar -C $MAGASIN -xzf -'" < "$SECRETS_DIR/caddy-$ROLE.tgz" ||
+		etape "Magasin de certificats de Caddy : NON remis (voir ci-dessus) — Caddy demandera un certificat"
+}
+remettre_magasin
+
 # --- 5. Piles ---------------------------------------------------------------------
 for pile in "${PILES[@]}"; do
 	etape "Installation de la pile $pile (install.sh, dans la VM)"
@@ -364,6 +398,23 @@ if [ "$ROLE" = vpn ]; then
 		rm -f "$pour"
 	fi
 fi
+# Le magasin de certificats de Caddy (piles « proxy » et « vpn »), pour que le
+# certificat survive à la machine (voir remettre_magasin). Sans certificat en
+# magasin — autorité locale encore vide, émission en cours —, le relevé
+# précédent reste.
+relever_magasin() {
+	case "$ROLE" in proxy | vpn) ;; *) return 0 ;; esac
+	magasin_plein || return 0
+	mkdir -p "$SECRETS_DIR"; chmod 700 "$SECRETS_DIR"
+	if ! vm_ssh "sh -c 'tar -C $MAGASIN -czf - .'" > "$SECRETS_DIR/caddy-$ROLE.tgz.nouveau"; then
+		rm -f "$SECRETS_DIR/caddy-$ROLE.tgz.nouveau"
+		return 0
+	fi
+	chmod 600 "$SECRETS_DIR/caddy-$ROLE.tgz.nouveau"
+	mv -f "$SECRETS_DIR/caddy-$ROLE.tgz.nouveau" "$SECRETS_DIR/caddy-$ROLE.tgz"
+	echo "  magasin de certificats de Caddy : relevé sur l'hôte ($SECRETS_DIR/caddy-$ROLE.tgz)"
+}
+relever_magasin
 
 # La mémoire et les processeurs de la table ne s'appliquent qu'au démarrage :
 # la commande ne rend la main qu'avec une machine conforme — redémarrage

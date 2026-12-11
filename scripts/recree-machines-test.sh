@@ -28,7 +28,10 @@
 # c'est « vpn » qui la déclare, la racine relevée « ca-root-<rôle>.crt ») : la
 # fabrique et role.sh les recréent, et les garder ferait vivre des secrets de
 # machines disparues. Les autres piles relisent les secrets partagés à leur
-# prochain passage de role.sh.
+# prochain passage de role.sh. Le magasin de certificats de Caddy
+# (« caddy-<rôle>.tgz », piles proxy et vpn) reste, lui, exprès : c'est le
+# certificat public de la machine recréée, que Let's Encrypt ne redonne pas à
+# volonté (role.sh le remet à un magasin vide).
 #
 # Deux temps :
 #   A. la fabrique pour toutes les VM demandées en même temps (départs
@@ -179,6 +182,7 @@ detruire_role() {
 		ssh-keygen -R "$ip1" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || true
 	fi
 	# Identifiants et secrets périmés : la fabrique et role.sh les recréent.
+	# Le magasin de certificats de Caddy (caddy-<rôle>.tgz) n'est pas touché.
 	rm -f "$VMS_DIR/$name.txt" "$SECRETS_DIR/$role.env" "$SECRETS_DIR/ca-root-$role.crt"
 	rm -f "$FACTORY_DIR/console-$vmid.log" "$FACTORY_DIR/console-$vmid-boot.log" "$FACTORY_DIR/http-$vmid.log"
 	# La clé de mise en route des appareils est déclarée par la pile « vpn » :
