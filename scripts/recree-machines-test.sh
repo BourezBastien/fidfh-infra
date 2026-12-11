@@ -53,7 +53,7 @@ set -Eeuo pipefail
 
 [ "$(id -u)" = 0 ] || { echo "erreur : à lancer en root sur l'hôte Proxmox" >&2; exit 1; }
 
-ENV=test
+ENV="test"
 [ "${FIDFH_ENV:-test}" = test ] ||
 	{ echo "erreur : cette commande ne recrée que les machines de test (FIDFH_ENV=${FIDFH_ENV})" >&2; exit 2; }
 export FIDFH_ENV=test
@@ -73,11 +73,11 @@ VMS_DIR=/root/fidfh/vms
 
 TOUS=(proxy keycloak frappe drupal sfu vpn frappe-int drupal-int monitoring poste)
 
-ARRIERE=""
+ARRIERE=non
 DEMANDES=()
 for arg in "$@"; do
 	case "$arg" in
-	--arriere-plan) ARRIERE=1 ;;
+	--arriere-plan) ARRIERE=oui ;;
 	test) die "l'environnement « test » est le seul ici, et il est implicite" ;;
 	prod) die "production refusée : cette commande ne recrée que les machines de test" ;;
 	-*) die "option inconnue : $arg" ;;
@@ -86,14 +86,13 @@ for arg in "$@"; do
 done
 [ "${#DEMANDES[@]}" -gt 0 ] || DEMANDES=("${TOUS[@]}")
 for role in "${DEMANDES[@]}"; do
-	connu=""
-	for t in "${TOUS[@]}"; do
-		if [ "$role" = "$t" ]; then connu=1; fi
-	done
-	[ -n "$connu" ] || die "rôle inconnu (ou hors test) : $role"
+	case " ${TOUS[*]} " in
+	*" $role "*) ;;
+	*) die "rôle inconnu (ou hors test) : $role" ;;
+	esac
 done
 
-if [ -n "$ARRIERE" ]; then
+if [ "$ARRIERE" = oui ]; then
 	mkdir -p "$LOGS_DIR"
 	journal="$LOGS_DIR/recree-test.log"
 	setsid nohup env FIDFH_RECREE_ENFANT=1 bash "$0" "${DEMANDES[@]}" >"$journal" 2>&1 </dev/null &
@@ -109,10 +108,10 @@ if [ -z "${FIDFH_RECREE_ENFANT:-}" ]; then
 	done
 	if [ -n "$en_cours" ]; then die "une recréation tourne déjà (pid$en_cours)"; fi
 fi
-en_cours=$(pgrep -f "scripts/role.s[h]" 2>/dev/null || true)
-if [ -n "$en_cours" ]; then die "un déploiement de rôle tourne déjà : $en_cours"; fi
-en_cours=$(pgrep -f "role-tou[t].s[h]" 2>/dev/null || true)
-if [ -n "$en_cours" ]; then die "un déploiement de toutes les machines tourne déjà : $en_cours"; fi
+en_cours=$(pgrep -f "scripts/role.s[h] [a-z-]+ test" 2>/dev/null || true)
+if [ -n "$en_cours" ]; then die "un déploiement de rôle de test tourne déjà : $en_cours"; fi
+en_cours=$(pgrep -f "role-tou[t].s[h] test" 2>/dev/null || true)
+if [ -n "$en_cours" ]; then die "un déploiement de toutes les machines de test tourne déjà : $en_cours"; fi
 en_cours=$(pgrep -f "tests/batterie/batterie.s[h]" 2>/dev/null || true)
 if [ -n "$en_cours" ]; then die "la batterie tourne déjà : $en_cours"; fi
 
@@ -141,6 +140,12 @@ possede() {
 detruire_role() {
 	local role=$1 vmid name ip ip1
 	read -r vmid name ip <<< "$(fidfh_params "$role" | awk '{print $1, $2, $4}')"
+	# Garde en profondeur : seuls les identifiants de la table de test se
+	# détruisent ici, quoi qu'il arrive à la table ou à l'environnement.
+	case "$vmid" in
+	101 | 102 | 103 | 104 | 105 | 201 | 202 | 203 | 204 | 298) ;;
+	*) die "VMID hors de la table de test : $vmid ($role)" ;;
+	esac
 	etape "$name ($role) : extinction et destruction"
 	if qm status "$vmid" >/dev/null 2>&1; then
 		qm stop "$vmid" >/dev/null 2>&1 || true
@@ -169,7 +174,8 @@ detruire_role() {
 }
 
 attendre_role() {
-	local role=$1 journal="$LOGS_DIR/$role-$ENV.log" n=0 derniere
+	local role=$1 n=0 derniere
+	local journal="$LOGS_DIR/$role-$ENV.log"
 	# Vu une fois, puis attendu parti : le détachement peut prendre une seconde.
 	until pgrep -f "scripts/role.s[h] $role $ENV" >/dev/null 2>&1; do
 		n=$((n + 1))

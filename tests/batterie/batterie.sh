@@ -402,8 +402,11 @@ t_S3() {
 			echec S3 "redémarrage de l'hôte non armé :$mauvais"
 			return
 		fi
-		systemd-run --quiet --unit=fidfh-redemarrage-batterie --on-active=60 systemctl reboot &&
-			echo "  l'hôte redémarre dans une minute ; après son retour : bash tests/batterie/batterie.sh --suite-redemarrage"
+		if ! systemd-run --quiet --unit="fidfh-redemarrage-batterie-$(date +%s)" --on-active=60 systemctl reboot; then
+			echec S3 "le redémarrage n'a pas pu être programmé (systemd-run)"
+			return
+		fi
+		echo "  l'hôte redémarre dans une minute ; après son retour : bash tests/batterie/batterie.sh --suite-redemarrage"
 		;;
 	suite) S3_apres ;;
 	esac
@@ -546,11 +549,12 @@ s4_tang() {
 	systemctl is-active tangd.socket >/dev/null 2>&1
 }
 s4_vm() {
-	local role=$1 ip vmid socket phrase n=0
+	local role=$1 ip vmid socket phrase etat_vm n=0
 	ip=$(fidfh_ip "$role")
 	joignable "$ip" && return 0
 	vmid=$(fidfh_params "$role" | awk '{print $1}')
-	if ! qm status "$vmid" 2>/dev/null | /usr/bin/grep -q running; then
+	etat_vm=$(qm status "$vmid" 2>/dev/null || true)
+	if [[ "$etat_vm" != *running* ]]; then
 		qm start "$vmid" >/dev/null 2>&1
 	fi
 	while [ "$n" -lt 24 ] && ! joignable "$ip"; do n=$((n + 1)); sleep 5; done
@@ -571,7 +575,7 @@ t_S4() {
 	[ "$ARRETS" = 1 ] || { manuel S4 "non joué (--sans-arret) : il coupe Tang et redémarre la VM sfu"; return; }
 	remise s4_tang
 	remise s4_vm sfu
-	local role=sfu vmid ip socket phrase demande n revenu duree etat controle extrait
+	local role=sfu vmid ip socket phrase demande n revenu duree etat controle extrait ecoute
 	read -r vmid ip <<<"$(fidfh_params "$role" | awk '{print $1, $4}')"
 	socket=$(s4_socket "$role")
 	[ -S "$socket" ] || { echec S4 "socket série absent : $socket"; return; }
@@ -579,7 +583,8 @@ t_S4() {
 	[ -n "$phrase" ] || { echec S4 "phrase de secours absente sur l'hôte (/root/fidfh/vms/test-$role.txt)"; return; }
 	# Tang coupé, coupé prouvé : plus d'écoute sur le port où Clevis le joint.
 	systemctl stop tangd.socket 2>/dev/null || true
-	if systemctl is-active tangd.socket >/dev/null 2>&1 || ss -ltn | /usr/bin/grep -q ':80 '; then
+	ecoute=$(ss -ltn 2>/dev/null || true)
+	if systemctl is-active tangd.socket >/dev/null 2>&1 || [[ "$ecoute" == *":80 "* ]]; then
 		echec S4 "Tang coupé mais encore actif à l'écoute"
 		return
 	fi
