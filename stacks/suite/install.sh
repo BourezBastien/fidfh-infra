@@ -227,7 +227,11 @@ print(hashlib.sha256((frappe.conf.sfu_secret or "").encode()).hexdigest()[:16])
 frappe.destroy()
 PY
 ) || site_sfu=""
-controle "secret du SFU partagé avec le site" "$empreinte_sfu" "$site_sfu"
+if [ "$site_sfu" = "$empreinte_sfu" ]; then
+	ok "secret du SFU partagé avec le site (empreinte $site_sfu)"
+else
+	ko "secret du SFU : le site et le SFU ne partagent pas le même (empreintes $empreinte_sfu / ${site_sfu:-aucune})"
+fi
 # Un visiteur non connecté demande la page d'accueil : il part vers Keycloak.
 reponse=$(curl -s -o /dev/null -m 30 -D - -H "Host: $nom" -H "X-Forwarded-Proto: https" "http://$FIDFH_IP:$PORT/")
 code=$(head -n 1 <<< "$reponse" | tr -d '\r' | awk '{print $2}')
