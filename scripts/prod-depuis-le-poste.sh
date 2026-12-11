@@ -91,8 +91,11 @@ vers_vm() { # IP ARGUMENTS…
 
 # poser_secret CHEMIN : écrit l'entrée standard dans le fichier (root, 0600),
 # sans le passer ni en argument ni dans un interpréteur distant. Le dossier
-# parent est en 0700 : le temps du « tee » (droits par défaut) ne montre rien.
+# parent est créé au besoin et tenu en 0700 : le temps du « tee » (droits par
+# défaut), rien n'est lisible d'ailleurs.
 poser_secret() { # CHEMIN
+	sur_hote mkdir -p "${1%/*}"
+	sur_hote chmod 700 "${1%/*}" 2>/dev/null || true
 	sur_hote tee "$1" >/dev/null
 	sur_hote chmod 600 "$1"
 }
