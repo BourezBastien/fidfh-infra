@@ -334,7 +334,9 @@ apporter_faisceau
 # ne le renouvelle qu'à l'échéance. L'archive tient des clés privées : elle
 # vit avec les secrets de l'environnement, en 0600, et ne s'affiche pas.
 MAGASIN="/var/lib/docker/volumes/fidfh-${PILE_PRINCIPALE}_caddy_data/_data/caddy"
-magasin_plein() { vm_ssh "sh -c 'ls $MAGASIN/certificates/*/*.crt >/dev/null 2>&1'"; }
+# Trois niveaux sous « certificates » : l'émetteur, le nom, le fichier
+# (« certificates/acme-v02…-directory/wildcard_.fidfh.org/wildcard_.fidfh.org.crt »).
+magasin_plein() { vm_ssh "sh -c 'ls $MAGASIN/certificates/*/*/*.crt >/dev/null 2>&1'"; }
 remettre_magasin() {
 	case "$ROLE" in proxy | vpn) ;; *) return 0 ;; esac
 	[ -f "$SECRETS_DIR/caddy-$ROLE.tgz" ] || return 0
