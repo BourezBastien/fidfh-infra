@@ -290,7 +290,9 @@ ARG APPS_A_VERIFIER="frappe suite fidfh_sso"
 # DMZ: « bench init » clone la branche de développement, puis on se place au
 # commit épinglé (GitHub sert un commit par son empreinte) et ses ressources
 # sont reconstruites plus bas : celles de « bench init » sont celles de la
-# tête de la branche, qui n'est pas le commit épinglé.
+# tête de la branche, qui n'est pas le commit épinglé. Le retrait se fait depuis
+# l'adresse du dépôt, non depuis le nom que « bench init » donne à ce dépôt
+# (« upstream » : « origin », le nom habituel, n'existe pas — vu à la construction).
 RUN test -n "${FRAPPE_COMMIT}" || { echo "DMZ : FRAPPE_COMMIT est requis (40 caractères hexadécimaux)" >&2; exit 1; } \
   && test "${#FRAPPE_COMMIT}" = 40 \
   && bench init \
@@ -304,9 +306,10 @@ RUN test -n "${FRAPPE_COMMIT}" || { echo "DMZ : FRAPPE_COMMIT est requis (40 car
   cd /home/frappe/frappe-bench && \
   echo "{}" > sites/common_site_config.json && \
   cd apps/frappe && \
-  git fetch --depth 1 origin ${FRAPPE_COMMIT} && \
+  git fetch --depth 1 ${FRAPPE_PATH} ${FRAPPE_COMMIT} && \
+  { git rev-parse --verify --quiet "${FRAPPE_COMMIT}^{commit}" >/dev/null || { echo "DMZ : commit ${FRAPPE_COMMIT} absent du dépôt Frappe" >&2; exit 1; }; } && \
   git checkout -q ${FRAPPE_COMMIT} && \
-  test "$(git rev-parse HEAD)" = "${FRAPPE_COMMIT}"
+  { test "$(git rev-parse HEAD)" = "${FRAPPE_COMMIT}" || { echo "DMZ : Frappe n est pas au commit épinglé : $(git rev-parse HEAD)" >&2; exit 1; }; }
 
 # DMZ: Suite (la visio Meet, Drive, Writer, Sheets, Slides) se construit avec
 # pnpm : verrou pnpm, espaces de travail, paquet local « @suite/collab-client ».

@@ -36,7 +36,10 @@
 
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")"
+# Le dossier du banc : celui de ce script, sauf si la pile Suite l'appelle
+# (elle recopie les fichiers Compose de la pile Frappe dans le sien, avec son
+# .env : même script, autre image et autres sites).
+cd "${FIDFH_BENCH_DIR:-$(dirname "${BASH_SOURCE[0]}")}"
 
 SSO_APP=fidfh_sso # app de l'image : clé Keycloak, départ direct, rôles
 APPS_PAR_DEFAUT=(payments lms raven fidfh_sso) # lms exige payments : cet ordre compte

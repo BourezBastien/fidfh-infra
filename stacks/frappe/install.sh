@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 #
 # Pile Frappe — installation et mise à jour, en root DANS la VM (rôles
-# « frappe » : formations, chat, visio ; « frappe-int » : suite), par
-# scripts/role.sh ; répertoire /opt/fidfh/frappe).
+# « frappe » : formations, chat ; « frappe-int » : messagerie, le chat interne),
+# par scripts/role.sh ; répertoire /opt/fidfh/frappe).
 #
 #   1. .env : adresses calculées, secrets propres tirés au hasard, secret du
-#      client SSO apporté par l'hôte (généré par keycloak, ou par vpn), secret
-#      du SFU de la visio (généré par sfu) ;
+#      client SSO apporté par l'hôte (généré par keycloak, ou par vpn) ;
 #   2. image tirée du registre à chaque passage (la CI la reconstruit sous le
 #      même tag), pile levée ;
 #   3. un site par nom public (create-site.sh) : connexion obligatoire par
 #      Keycloak, de toute page ; un site existant migre quand l'image change ;
 #   4. contrôles : chaque site renvoie un visiteur non connecté vers Keycloak.
+#
+# La visio (Suite, Meet) n'est pas sur ce banc : Suite exige la branche de
+# développement de Frappe, elle a la pile « suite » (stacks/suite), déployée
+# juste après celle-ci sur la même VM.
 #
 # Aucun secret n'est affiché. Idempotent : un site existe n'est pas recréé,
 # ses réglages sont remis aux valeurs attendues.
@@ -27,6 +30,10 @@ fi
 etape "Pile Frappe ($FIDFH_ROLE) : préparation du .env"
 fidfh_secrets_partages
 env_init
+# Le nom du projet Compose (conteneurs, volumes, réseau) : ce dossier porte le
+# banc de la branche stable. « frappe-dmz » est son nom d'origine ; il vaut
+# dans les deux zones, et le changer renommerait les volumes (les sites).
+env_set COMPOSE_PROJECT_NAME frappe-dmz
 env_set COMPOSE_FILE "compose.yaml:compose.caddy.yaml"
 env_set CUSTOM_IMAGE ghcr.io/bourezbastien/fidfh-frappe
 env_set CUSTOM_TAG v16.64.0
@@ -46,17 +53,20 @@ env_set SSO_REDIRECT_ALL 1
 env_set SSO_LOGOUT_END_SESSION 1
 # Les Role Profile que les sites donnent (create-site.sh les crée), et les
 # rôles de chacun : un compte qui en porte un n'a que leurs rôles réunis.
-env_set SSO_ROLE_PROFILES_DEFS '{"FIDFH Student": ["LMS Student"], "FIDFH Member": ["Raven User"], "FIDFH Staff": ["Raven User", "Suite User"]}'
+env_set SSO_ROLE_PROFILES_DEFS '{"FIDFH Student": ["LMS Student"], "FIDFH Member": ["Raven User"], "FIDFH Staff": ["Raven User"]}'
 if [ "$INTERNE" = 1 ]; then
 	# Zone interne : l'inverseur est celui de la VM VPN, l'émetteur le Keycloak
-	# Interne qu'elle porte. Les groupes de son realm qui ouvrent la Suite.
+	# Interne qu'elle porte. Le chat interne (Raven) et son nom propre : la
+	# Suite, elle, a son banc à part.
 	env_set UPSTREAM_REAL_IP_ADDRESS "$(fidfh_ip vpn)"
 	env_set PROXY_IP "$(fidfh_ip vpn)"
 	env_set KEYCLOAK_HOST "$(fidfh_fqdn vpn)"
 	env_set KEYCLOAK_BASE_URL "https://$(fidfh_fqdn vpn)/auth/realms/fidfh-interne"
 	env_set KEYCLOAK_CLIENT_ID frappe_interne
-	env_set SSO_ROLE_PROFILES_SUITE '{"formations": "FIDFH Staff", "supervision": "FIDFH Staff"}'
-	env_set SSO_REQUIRED_GROUPS_SUITE '["formations", "supervision"]'
+	env_set SSO_ROLE_PROFILES_MESSAGERIE '{"formations": "FIDFH Staff", "supervision": "FIDFH Staff"}'
+	env_set SSO_REQUIRED_GROUPS_MESSAGERIE '["formations", "supervision"]'
+	# Les réglages de l'ancien site « suite » de ce banc (avant la pile Suite).
+	sed -i '/^SSO_ROLE_PROFILES_SUITE=/d; /^SSO_REQUIRED_GROUPS_SUITE=/d' .env
 	secret=${SSO_INTERNE_FRAPPE:-}
 	[ -n "$secret" ] || die "SSO_INTERNE_FRAPPE manque : lancer d'abord « role.sh vpn $FIDFH_ENV », puis « role.sh frappe-int »"
 else
@@ -67,18 +77,13 @@ else
 	env_set KEYCLOAK_CLIENT_ID frappe_public
 	# Zone publique : chaque site exige l'un des deux groupes du realm Public.
 	# Ils donnent leur rôle sur formations (FIDFH Student) et sur chat (FIDFH
-	# Member) ; la visio n'en a pas besoin (Suite donne le sien à tout compte).
+	# Member) ; la visio, elle, est sur la pile Suite.
 	env_set SSO_ROLE_PROFILES_FORMATIONS '{"lms-student": "FIDFH Student"}'
 	env_set SSO_REQUIRED_GROUPS_FORMATIONS '["lms-student", "formations"]'
 	env_set SSO_ROLE_PROFILES_CHAT '{"lms-student": "FIDFH Member", "formations": "FIDFH Member"}'
 	env_set SSO_REQUIRED_GROUPS_CHAT '["lms-student", "formations"]'
-	env_set SSO_REQUIRED_GROUPS_VISIO '["lms-student", "formations"]'
-	# De la visio, le visiteur n'atteint que le lien d'invité d'une salle
-	# (/meet/<salle>) : il y entre avec son prénom.
-	env_set SSO_OPEN_PATHS_VISIO '["/meet"]'
-	# Le serveur SFU public (VM sfu) : son origine, et le secret qu'il partage
-	# avec le site (SFU_SECRET, apporté par la pile sfu — stacks/frappe/SUITE-MEET.md).
-	env_set SFU_URL "https://$(fidfh_fqdn sfu)"
+	# Les réglages de l'ancien site « visio » de ce banc (avant la pile Suite).
+	sed -i '/^SSO_.*_VISIO=/d; /^SFU_URL=/d' .env
 	secret=${SSO_PUBLIC_FRAPPE:-}
 	[ -n "$secret" ] || die "SSO_PUBLIC_FRAPPE manque : lancer d'abord « role.sh keycloak $FIDFH_ENV », puis « role.sh frappe »"
 fi
@@ -105,15 +110,24 @@ wait_healthy 180 >/dev/null || { docker compose ps --all >&2; die "des conteneur
 echo "  pile levée"
 
 etape "Sites (connexion obligatoire par Keycloak)"
-# « nom public|applications installées ». La visio est un site Suite (Meet).
+# « nom public|applications installées ».
 if [ "$INTERNE" = 1 ]; then
-	SITES=("$(fidfh_fqdn suite)|raven")
+	SITES=("$(fidfh_fqdn messagerie)|raven")
 else
-	SITES=("$(fidfh_fqdn formations)|payments lms" "$(fidfh_fqdn chat)|raven" "$(fidfh_fqdn visio)|suite")
+	SITES=("$(fidfh_fqdn formations)|payments lms" "$(fidfh_fqdn chat)|raven")
 fi
-# Un site Suite a besoin du secret que la pile sfu partage avec lui.
-if [[ " ${SITES[*]#*|} " == *" suite "* ]] && [ -z "${SFU_SECRET:-}" ]; then
-	die "SFU_SECRET manque : lancer d'abord « role.sh sfu $FIDFH_ENV », puis « role.sh $FIDFH_ROLE $FIDFH_ENV »"
+# Un ancien site « visio » (ou « suite ») de ce banc n'a plus lieu d'y être :
+# Suite n'y est plus dans l'image. Il est retiré — la pile Suite recrée le
+# sien sur son propre banc (les sites de test ne portent rien à garder).
+if [ "$INTERNE" = 1 ]; then
+	ancien=$(fidfh_fqdn suite)
+else
+	ancien=$(fidfh_fqdn visio)
+fi
+if docker compose exec -T backend test -d "sites/$ancien" 2>/dev/null; then
+	docker compose exec -T backend bench --site "$ancien" drop-site "$ancien" >/dev/null 2>&1 ||
+		die "l ancien site $ancien n a pas pu être retiré du banc"
+	echo "  ancien site $ancien retiré de ce banc (la visio a sa pile)"
 fi
 for entree in "${SITES[@]}"; do
 	nom=${entree%%|*}

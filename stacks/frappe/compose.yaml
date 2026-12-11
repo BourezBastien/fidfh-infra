@@ -15,8 +15,12 @@
 #
 # Multi-clients : un site Frappe par hostname. Le proxy transmet tout Host et
 # nginx choisit le site (FRAPPE_SITE_NAME_HEADER=$host).
-
-name: frappe-dmz
+#
+# Ce fichier est aussi celui de la pile Suite (stacks/suite : la visio, sur un
+# Frappe de développement) — son install.sh le recopie à chaque passage. Le nom
+# du projet n'y est donc pas écrit : install.sh le pose dans le .env de chaque
+# pile (COMPOSE_PROJECT_NAME), et les volumes, les conteneurs et le réseau de
+# l'un ne sont pas ceux de l'autre.
 
 x-durci: &durci
   # Aucun conteneur ne gagne de privilège nouveau (binaire setuid, capacité de

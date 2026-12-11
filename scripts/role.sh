@@ -61,8 +61,13 @@ export FIDFH_ENV="$ENV"
 . "$REPO_DIR/stacks/common/lib.sh"
 
 read -r VMID NAME BRIDGE IP CORES MEM DISK <<< "$(fidfh_params "$ROLE")"
-STACK=$(fidfh_stack "$ROLE")
-[ -f "$REPO_DIR/stacks/$STACK/install.sh" ] || die "pile « $STACK » incomplète : stacks/$STACK/install.sh manque"
+# Les piles de la VM, dans l'ordre (une pour la plupart des rôles ; deux pour
+# les VM Frappe : la branche stable, puis la visio — stacks/common/lib.sh).
+PILE_PRINCIPALE=$(fidfh_stack "$ROLE")
+read -r -a PILES <<< "$(fidfh_piles "$ROLE")"
+for pile in "${PILES[@]}"; do
+	[ -f "$REPO_DIR/stacks/$pile/install.sh" ] || die "pile « $pile » incomplète : stacks/$pile/install.sh manque"
+done
 export FIDFH_ROLE="$ROLE" FIDFH_IP="$IP"
 
 # Exécute dans la VM, en root, les variables FIDFH_* transmises ; l'entrée
@@ -161,16 +166,25 @@ DOCKER_SOURCES=$(fidfh_docker_sources "$ROLE")
 if [ "$DOCKER_SOURCES" != "*" ]; then
 	DOCKER_SOURCES="${DOCKER_SOURCES:+$DOCKER_SOURCES }8081@$(fidfh_ip monitoring)/32"
 fi
+# L'adresse d'administration — celle que le pare-feu de l'hôte admet vers SSH
+# et sa console (scripts/pve.sh : règle « dport 8006 », hors adresses du VPN)
+# — n'est jamais soupçonnée par CrowdSec : un faux positif, ou une console
+# ouverte hors VPN, ne doit pas couper l'administrateur de ses propres sites
+# pendant quatre heures.
+admin_ip=$(grep -E '^(\|[a-f0-9]+ +)?IN ACCEPT -source [0-9.]+/32 -p tcp -dport 8006$' /etc/pve/firewall/cluster.fw 2>/dev/null |
+	awk '{print $4}' | grep -v '^10\.' | head -n 1 || true)
+admin_ip=${admin_ip%/32}
+blancs_crowdsec="$(fidfh_ip vpn) $(fidfh_ip vpn-dmz) $(fidfh_ip monitoring)${admin_ip:+ $admin_ip}"
 vm_ssh "env FIDFH_SSH_FROM='$(fidfh_ssh_from "$ROLE")' FIDFH_INPUT_TCP='$(fidfh_input_tcp "$ROLE")' \
 	FIDFH_INPUT_UDP='$(fidfh_input_udp "$ROLE")' FIDFH_DOCKER_SOURCES='$DOCKER_SOURCES' \
-	FIDFH_CROWDSEC_BLANCS='$(fidfh_ip vpn) $(fidfh_ip vpn-dmz) $(fidfh_ip monitoring)' bash -s" \
+	FIDFH_CROWDSEC_BLANCS='$blancs_crowdsec' bash -s" \
 	<"$REPO_DIR/scripts/vm-hardening.sh"
 echo "  pare-feu, sshd par clé, fail2ban, CrowdSec, node_exporter : appliqués"
 
 # --- 3. Briques communes : Docker, cadvisor --------------------------------------
 etape "Docker et briques communes"
 vm_ssh "sh -c 'mkdir -p /opt/fidfh && chmod 700 /opt/fidfh'"
-tar -C "$REPO_DIR/stacks" -cf - common "$STACK" | vm_ssh "tar -xf - -C /opt/fidfh"
+tar -C "$REPO_DIR/stacks" -cf - common "${PILES[@]}" | vm_ssh "tar -xf - -C /opt/fidfh"
 vm_ssh "sh -c 'cd /opt/fidfh/common && bash install-commun.sh'"
 
 # --- 4. Secrets partagés et faisceau de confiance ---------------------------------
@@ -217,7 +231,7 @@ relever_racine() {
 	# conf/tls.caddy vaut alors « tls internal » (install.sh). Avec de vrais
 	# certificats, la racine relevée à un passage précédent n'a plus cours — et
 	# le fichier de la VM est alors le faisceau apporté ici, pas une racine.
-	if ! vm_ssh "grep -qx 'tls internal' /opt/fidfh/$STACK/conf/tls.caddy"; then
+	if ! vm_ssh "grep -qx 'tls internal' /opt/fidfh/$PILE_PRINCIPALE/conf/tls.caddy"; then
 		rm -f "$SECRETS_DIR/ca-root-$ROLE.crt"
 		return 0
 	fi
@@ -253,9 +267,11 @@ apporter_faisceau() {
 }
 apporter_faisceau
 
-# --- 5. Pile ----------------------------------------------------------------------
-etape "Installation de la pile $STACK (install.sh, dans la VM)"
-vm_ssh "sh -c 'cd /opt/fidfh/$STACK && bash install.sh'"
+# --- 5. Piles ---------------------------------------------------------------------
+for pile in "${PILES[@]}"; do
+	etape "Installation de la pile $pile (install.sh, dans la VM)"
+	vm_ssh "sh -c 'cd /opt/fidfh/$pile && bash install.sh'"
+done
 
 # Racine de l'autorité locale de cette pile, s'il y en a une : relevée avant
 # les contrôles, le faisceau recomposé, puis rapporté à la VM. Les contrôles
@@ -265,8 +281,10 @@ relever_racine
 composer_faisceau
 apporter_faisceau
 
-etape "Contrôles de la pile (check.sh, dans la VM)"
-vm_ssh "sh -c 'cd /opt/fidfh/$STACK && bash check.sh'"
+for pile in "${PILES[@]}"; do
+	etape "Contrôles de la pile $pile (check.sh, dans la VM)"
+	vm_ssh "sh -c 'cd /opt/fidfh/$pile && bash check.sh'"
+done
 
 # Les secrets que cette pile déclare pour les autres (clients SSO) : rapportés
 # sur l'hôte, en 0600, sans sortie. Les piles qui en ont besoin les reçoivent

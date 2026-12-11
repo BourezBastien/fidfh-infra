@@ -51,23 +51,25 @@ fidfh_params() {
 	case "$1-$FIDFH_ENV" in
 	proxy-test) echo "101 test-proxy vmbr2 10.30.0.101 2 1024 8" ;;
 	keycloak-test) echo "102 test-keycloak vmbr2 10.30.0.102 2 2048 8" ;;
-	# L'image Frappe pèse une dizaine de Gio, et une mise à jour en tient deux
-	# le temps de la bascule : ces deux VM ont le disque le plus large. Il est
+	# Deux bancs Frappe sur ces deux VM : la branche stable (formations, chat,
+	# messagerie interne) et, pour la seule visio, Suite sur la branche de
+	# développement (stacks/suite). Un banc tourne autour de 2 Gio ; un disque
+	# d'image Frappe en tient deux le temps d'une mise à jour. Le disque est
 	# alloué à l'usage (qcow2) et grandit sur place si la table le dit.
-	frappe-test) echo "103 test-frappe vmbr2 10.30.0.103 4 4096 64" ;;
+	frappe-test) echo "103 test-frappe vmbr2 10.30.0.103 4 6144 64" ;;
 	drupal-test) echo "104 test-drupal vmbr2 10.30.0.104 2 2048 12" ;;
 	sfu-test) echo "105 test-sfu vmbr2 10.30.0.105 2 2048 8" ;;
 	vpn-test) echo "201 test-vpn vmbr1 10.10.0.201 2 2048 10" ;;
-	frappe-int-test) echo "202 test-frappe-int vmbr1 10.10.0.202 4 4096 64" ;;
+	frappe-int-test) echo "202 test-frappe-int vmbr1 10.10.0.202 4 6144 64" ;;
 	drupal-int-test) echo "203 test-drupal-int vmbr1 10.10.0.203 2 2048 12" ;;
 	monitoring-test) echo "204 test-monitoring vmbr1 10.10.0.204 2 2048 16" ;;
 	proxy-prod) echo "110 dmz-proxy vmbr2 10.30.0.2 2 2048 8" ;;
 	keycloak-prod) echo "111 dmz-keycloak vmbr2 10.30.0.10 2 2048 8" ;;
-	frappe-prod) echo "112 dmz-frappe vmbr2 10.30.0.20 4 4096 64" ;;
+	frappe-prod) echo "112 dmz-frappe vmbr2 10.30.0.20 4 6144 64" ;;
 	drupal-prod) echo "113 dmz-drupal vmbr2 10.30.0.30 2 2048 20" ;;
 	sfu-prod) echo "114 dmz-sfu vmbr2 10.30.0.40 2 2048 8" ;;
 	vpn-prod) echo "210 int-vpn vmbr1 10.10.0.2 2 2048 10" ;;
-	frappe-int-prod) echo "211 int-frappe vmbr1 10.10.0.20 4 4096 64" ;;
+	frappe-int-prod) echo "211 int-frappe vmbr1 10.10.0.20 4 6144 64" ;;
 	drupal-int-prod) echo "212 int-drupal vmbr1 10.10.0.30 2 2048 20" ;;
 	monitoring-prod) echo "213 monitoring vmbr1 10.10.0.40 2 4096 24" ;;
 	*) die "rôle inconnu : $1 (environnement $FIDFH_ENV)" ;;
@@ -102,6 +104,17 @@ fidfh_stack() {
 	esac
 }
 
+# Rôle → dossiers des piles (stacks/), dans l'ordre où elles se déploient sur
+# sa VM. L'intranet réutilise la pile Drupal. Les deux VM Frappe portent deux
+# bancs : la pile « frappe » (branche stable) puis la pile « suite » (la visio,
+# sur la branche de développement de Frappe : Suite n'y installe pas ailleurs).
+fidfh_piles() {
+	case "$1" in
+	frappe | frappe-int) echo "frappe suite" ;;
+	*) fidfh_stack "$1" ;;
+	esac
+}
+
 # Nom public d'une application : fidfh_fqdn formations → test-formations.fidfh.org
 fidfh_fqdn() { printf '%s%s.%s' "$FIDFH_PREFIX" "$1" "$FIDFH_DOMAIN"; }
 
@@ -115,7 +128,9 @@ fidfh_apps() {
 	drupal) echo "extranet" ;;
 	sfu) echo "sfu" ;;
 	vpn) echo "vpn" ;;
-	frappe-int) echo "suite" ;;
+	# Zone interne : la Suite (visio comprise), le chat Raven interne, et le
+	# SFU de la visio interne, qui tourne sur cette même VM.
+	frappe-int) echo "suite messagerie sfu-interne" ;;
 	drupal-int) echo "intranet" ;;
 	monitoring) echo "monitoring" ;;
 	esac
@@ -135,6 +150,9 @@ fidfh_input_tcp() {
 	# Le SFU de la visio tourne en réseau de l'hôte : sa signalisation (TCP
 	# 3000) arrive dans la chaîne d'entrée, réservée au proxy de la DMZ.
 	sfu) echo "9100@$(fidfh_ip monitoring)/32 3000@$(fidfh_ip proxy)/32" ;;
+	# Le SFU de la visio interne tourne en réseau de l'hôte sur la VM Frappe
+	# interne : sa signalisation (TCP 3000) n'arrive que de l'inverseur du VPN.
+	frappe-int) echo "9100@$(fidfh_ip monitoring)/32 3000@$(fidfh_ip vpn)/32" ;;
 	# La VM de supervision se collecte elle-même : sa requête part d'un
 	# conteneur de sa pile, avec l'adresse de son réseau Docker, et non celle de
 	# la VM (vue au rodage : sa cible « node_exporter » restait « down »). La
@@ -145,11 +163,14 @@ fidfh_input_tcp() {
 	esac
 }
 
-# Ports UDP ouverts à tous, écoutés par la VM elle-même (hors Docker) : la
-# plage média du SFU de la visio publique (un port par ouvrier WebRtc).
+# Ports UDP ouverts, écoutés par la VM elle-même (hors Docker) : la plage média
+# des SFU de la visio (un port par ouvrier WebRtc). Le SFU public la sert à
+# tous (Internet, par la traduction de l'hôte) ; l'interne, aux seuls pairs du
+# VPN — l'adresse du pair, ou celle de la VM du VPN si elle traduit le trafic.
 fidfh_input_udp() {
 	case "$1" in
 	sfu) echo "40000-40003@0.0.0.0/0" ;;
+	frappe-int) echo "40000-40003@100.64.0.0/10 40000-40003@$(fidfh_ip vpn)/32" ;;
 	*) echo "" ;;
 	esac
 }
@@ -161,11 +182,12 @@ fidfh_input_udp() {
 fidfh_docker_sources() {
 	case "$1" in
 	keycloak) echo "8080@$(fidfh_ip proxy)/32" ;;
-	frappe) echo "8080@$(fidfh_ip proxy)/32" ;;
+	# 8080 : le banc Frappe stable ; 8090 : le banc Suite (la visio).
+	frappe) echo "8080@$(fidfh_ip proxy)/32 8090@$(fidfh_ip proxy)/32" ;;
 	drupal) echo "8080@$(fidfh_ip proxy)/32" ;;
 	sfu) echo "" ;;
 	vpn) echo "*" ;;
-	frappe-int) echo "8080@$(fidfh_ip vpn)/32" ;;
+	frappe-int) echo "8080@$(fidfh_ip vpn)/32 8090@$(fidfh_ip vpn)/32" ;;
 	drupal-int) echo "8080@$(fidfh_ip vpn)/32" ;;
 	monitoring) echo "3000@$(fidfh_ip vpn)/32 9090@$(fidfh_ip vpn)/32 9093@$(fidfh_ip vpn)/32" ;;
 	proxy) echo "*" ;;
