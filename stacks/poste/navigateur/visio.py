@@ -378,7 +378,7 @@ def scenario_salle_attente(a, mdp):
 		second.close()
 		# Le bannissement est celui de l'hôte, sur le document de la salle.
 		reponse = methode_salle(page, salle, "ban_guest", {"guest_id": identifiant})
-		journal("bannissement : code %s" % reponse["code"])
+		journal("bannissement : code %s, corps %s" % (reponse["code"], reponse["corps"][:160]))
 		page_premier.goto("%s/meet/%s" % (a.site, salle), wait_until="domcontentloaded", timeout=60000)
 		compte["banni"] = attendre_texte(page_premier, BANNI, 45)
 		if not compte["banni"]:
