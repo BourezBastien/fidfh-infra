@@ -502,7 +502,16 @@ if mode == "deverrouiller":
 	buf = b""
 	envoyes = 0
 	dernier = 0.0
-	fin = time.monotonic() + float(sys.argv[3])
+	debut = time.monotonic()
+	# delai : secondes depuis la connexion avant d'écrire la phrase. La demande
+	# peut paraître avant (elle est vue, preuve que la VM attend) : elle n'est
+	# servie qu'après le délai. Le socket QEMU ne rejoue rien : un lecteur
+	# branché après la demande ne la voit jamais (vu le 2026-12-11, 300 s de
+	# silence sur une VM qui attendait sa phrase) — d'où le branchement avant
+	# le démarrage, et ce délai pour laisser passer le contrôle « pas revenue
+	# seule » sans rien écrire.
+	delai = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
+	fin = debut + float(sys.argv[3])
 	while time.monotonic() < (fin if envoyes == 0 else dernier + 45):
 		try:
 			morceau = s.recv(65536)
@@ -514,7 +523,7 @@ if mode == "deverrouiller":
 		except socket.timeout:
 			continue
 		vus = len(PROMPT.findall(buf.decode("utf-8", "replace")))
-		if vus > envoyes and vus <= 3:
+		if vus > envoyes and time.monotonic() >= debut + delai:
 			s.sendall(phrase.encode() + b"\r")
 			envoyes = vus
 			dernier = time.monotonic()
@@ -523,7 +532,13 @@ if mode == "deverrouiller":
 	if envoyes:
 		print("PHRASE_ENVOYEE:%d" % envoyes)
 		sys.exit(0)
+	# Rien servi : la phrase n'a pas été écrite, la console lue ne la contient
+	# donc pas — ses dernières lignes servent au diagnostic.
 	print("PROMPT_INTROUVE")
+	texte = buf.decode("utf-8", "replace").replace("\r", "\n")
+	texte = "".join(c for c in texte if 32 <= ord(c) < 127 or c == "\n")
+	for ligne in [l for l in texte.split("\n") if l.strip()][-6:]:
+		print("  console : " + ligne[:150])
 	sys.exit(3)
 print("mode inconnu : %s (lire | deverrouiller)" % mode)
 sys.exit(2)
@@ -548,26 +563,66 @@ s4_tang() {
 	systemctl start tangd.socket 2>/dev/null || true
 	systemctl is-active tangd.socket >/dev/null 2>&1
 }
+# s4_lecteur SOCKET DÉLAI : démarre, AVANT la VM, le processus qui lira sa
+# console et servira la phrase (variable « phrase » de l'appelant) à sa demande,
+# après DÉLAI secondes. Le socket QEMU ne rejoue rien : branché après le
+# démarrage, un lecteur ne voit jamais une demande déjà parue. Sa sortie va dans
+# un fichier de /dev/shm (racine seule, 0600), lu par « s4_attendre ». Sans
+# phrase, rien n'est lancé (lecteur_s4 vide).
+s4_lecteur() {
+	local socket=$1 delai=$2
+	lecteur_s4=""
+	sortie_s4=""
+	[ -n "${phrase:-}" ] || return 0
+	sortie_s4=$(mktemp /dev/shm/fidfh-s4.XXXXXX)
+	chmod 600 "$sortie_s4"
+	printf '%s\n' "$phrase" | python3 -c "$S4_PY" "$socket" deverrouiller "$((delai + 300))" "$delai" >"$sortie_s4" 2>/dev/null &
+	lecteur_s4=$!
+}
+# s4_attendre : attend la fin du lecteur (10 min au plus) et rend ses dernières
+# lignes ; le fichier de sortie est retiré.
+s4_attendre() {
+	local i=0
+	[ -n "${lecteur_s4:-}" ] || return 0
+	while kill -0 "$lecteur_s4" 2>/dev/null && [ "$i" -lt 600 ]; do i=$((i + 1)); sleep 1; done
+	kill "$lecteur_s4" 2>/dev/null
+	wait "$lecteur_s4" 2>/dev/null
+	tail -n 8 "$sortie_s4" 2>/dev/null || true
+	rm -f "$sortie_s4"
+	lecteur_s4=""
+	sortie_s4=""
+}
+# s4_liberer : termine un lecteur devenu inutile (la VM est revenue, ou le
+# test s'arrête) — aucun processus ne garde une phrase en mémoire.
+s4_liberer() {
+	[ -n "${lecteur_s4:-}" ] || return 0
+	kill "$lecteur_s4" 2>/dev/null
+	wait "$lecteur_s4" 2>/dev/null
+	rm -f "${sortie_s4:-}"
+	lecteur_s4=""
+	sortie_s4=""
+}
 s4_vm() {
 	local role=$1 ip vmid socket phrase etat_vm n=0
 	ip=$(fidfh_ip "$role")
 	joignable "$ip" && return 0
 	vmid=$(fidfh_params "$role" | awk '{print $1}')
-	etat_vm=$(qm status "$vmid" 2>/dev/null || true)
-	if [[ "$etat_vm" != *running* ]]; then
-		qm start "$vmid" >/dev/null 2>&1
-	fi
-	while [ "$n" -lt 24 ] && ! joignable "$ip"; do n=$((n + 1)); sleep 5; done
-	joignable "$ip" && return 0
-	# Toujours muette : elle peut attendre la phrase sur sa console (le test
-	# s'est arrêté avant de l'avoir envoyée). Dernier essai, borné.
-	socket=$(s4_socket "$role")
-	[ -S "$socket" ] || return 1
 	phrase=$(phrase_vm "$role")
-	[ -n "$phrase" ] || return 1
-	printf '%s\n' "$phrase" | python3 -c "$S4_PY" "$socket" deverrouiller 120 >/dev/null 2>&1 || true
-	n=0
-	while [ "$n" -lt 24 ] && ! joignable "$ip"; do n=$((n + 1)); sleep 5; done
+	socket=$(s4_socket "$role")
+	etat_vm=$(qm status "$vmid" 2>/dev/null || true)
+	[ -n "$etat_vm" ] || return 1
+	# Une VM muette attend sa phrase depuis l'essai : elle repart d'un arrêt
+	# franc et d'un démarrage, un lecteur de console branché d'abord. Tang est
+	# relancé : elle revient seule (le lecteur ne voit aucune demande) ; Tang
+	# encore coupé, il sert la phrase à la demande.
+	if [[ "$etat_vm" == *running* ]]; then
+		qm stop "$vmid" >/dev/null 2>&1
+		qm wait "$vmid" --timeout 60 >/dev/null 2>&1 || true
+	fi
+	s4_lecteur "$socket" 20
+	qm start "$vmid" >/dev/null 2>&1
+	while [ "$n" -lt 48 ] && ! joignable "$ip"; do n=$((n + 1)); sleep 5; done
+	s4_liberer
 	joignable "$ip"
 }
 
@@ -590,23 +645,27 @@ t_S4() {
 	fi
 	# VM éteinte puis relancée : elle ne doit PAS revenir seule (90 s sans SSH :
 	# le cœur du test — si elle revient, Clevis n'avait pas besoin de Tang).
+	# Le lecteur de console se branche AVANT le démarrage (le socket ne rejoue
+	# rien) et ne sert la phrase qu'après 110 s : le contrôle des 90 s ci-dessous
+	# passe sans que rien soit écrit sur la console.
 	qm stop "$vmid" >/dev/null 2>&1 || true
 	qm wait "$vmid" --timeout 60 >/dev/null 2>&1 || true
-	qm start "$vmid" >/dev/null 2>&1 || { echec S4 "la VM ne démarre pas"; return; }
+	s4_lecteur "$socket" 110
+	qm start "$vmid" >/dev/null 2>&1 || { s4_liberer; echec S4 "la VM ne démarre pas"; return; }
 	revenu=non
 	n=0
 	while [ "$n" -lt 18 ] && ! joignable "$ip"; do n=$((n + 1)); sleep 5; done
 	[ "$n" -lt 18 ] && revenu=oui
 	if [ "$revenu" = oui ]; then
+		s4_liberer
 		echec S4 "la VM est revenue seule alors que Tang était coupé"
 		return
 	fi
 	# La demande de phrase arrive sur la console série ; la phrase part par
 	# l'entrée standard du processus root qui l'écrit sur la console.
-	demande=$(printf '%s\n' "$phrase" | python3 -c "$S4_PY" "$socket" deverrouiller 300 2>/dev/null)
-	if [[ "$demande" != PHRASE_ENVOYEE:[1-9]* ]]; then
-		extrait=$(s4_console "$socket" 8 6 | sans_phrase "$phrase" | tr '\n' ';')
-		echec S4 "aucune phrase acceptée sur la console en 300 s ($demande) ; console : $extrait"
+	demande=$(s4_attendre)
+	if [[ "$demande" != *PHRASE_ENVOYEE:[1-9]* ]]; then
+		echec S4 "aucune phrase servie sur la console en 410 s ; lecture de la console : $(tr '\n' ';' <<<"$demande" | cut -c1-700)"
 		return
 	fi
 	# Déverrouillée : SSH revient (5 minutes au plus), la pile passe ses contrôles.
