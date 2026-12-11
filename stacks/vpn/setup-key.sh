@@ -303,11 +303,14 @@ done
 #     nommément, comme ressource — une règle vers le seul groupe des pairs de
 #     routage laisse passer le trafic mais n'envoie pas la route (vu au rodage ;
 #     shared/management/networkmap/networkmapcompute.go, v0.85.0) ;
-#   - vers le groupe des pairs de routage : l'admission sur le pair lui-même, qui
-#     se pose dans sa chaîne d'entrée. La règle de ressource, elle, se pose dans
-#     sa chaîne de transit, avec l'adresse de la ressource pour destination : un
-#     service porté par le pair n'y est pas reçu (vu au rodage : la route était
-#     là, la porte restait muette).
+#   - vers le groupe des pairs de routage : l'admission sur le pair lui-même —
+#     joindre le pair est une permission distincte de joindre ce qui est
+#     derrière lui (même page de la documentation). Le client du pair en tire
+#     des règles dans sa chaîne d'entrée, et marque les paquets à destination de
+#     ses propres adresses pour qu'ils passent sa chaîne de transit : un port
+#     publié par Docker y est traduit avant d'être filtré (chaînes « netbird »
+#     lues sur le pair, v0.85.0 ; vu au rodage : la route était là, la porte
+#     restait muette).
 politique "$(regle porte-tcp "HTTPS et DNS (TCP) des noms internes, servis par la porte (la VM du VPN) : la route vers elle" tcp '"ports":["443","53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}")"
 politique "$(regle porte-udp "DNS (UDP) des noms internes, servi par la porte (la VM du VPN) : la route vers elle" udp '"ports":["53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}")"
 politique "$(regle porte-sur-routeur-tcp "HTTPS et DNS (TCP) de la porte : reçus par le pair de routage lui-même" tcp '"ports":["443","53"]' "$tous" destinations "$routeurs")"

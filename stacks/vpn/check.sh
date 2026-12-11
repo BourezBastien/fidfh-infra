@@ -381,6 +381,18 @@ else:
 		controle "pare-feu : le tunnel admis dans la chaîne ${chaine}" "oui" "$([ "${lu:-0}" -ge 1 ] && echo oui || echo non)"
 	done
 	controle "la VM transfère les paquets (net.ipv4.ip_forward)" "1" "$(cat /proc/sys/net/ipv4/ip_forward)"
+	# La porte est admise sur le pair de routage lui-même : c'est une politique de
+	# pair à pair vers son groupe qui la sert (setup-key.sh), et non la seule
+	# ressource. NetBird en pose des règles dans sa chaîne d'entrée, par port et
+	# par appareil inscrit. Sans appareil inscrit (en production, avant le
+	# premier), il n'y en a aucune : c'est alors signalé, sans faire échouer.
+	regles_porte=$(nft list chain ip netbird netbird-acl-input-rules 2>/dev/null |
+		/usr/bin/grep -c -E '(tcp|udp) dport (443|53) ' || true)
+	if [ "${regles_porte:-0}" -ge 3 ]; then
+		ok "porte admise sur le pair de routage (entrée de NetBird) : ${regles_porte} règle(s) posée(s)"
+	else
+		avertissement "porte : aucune règle d'entrée sur le pair de routage — normal avant le premier appareil inscrit ; sinon, setup-key.sh (politiques « porte-sur-routeur-* »)."
+	fi
 	unset CLE_ROUTEUR
 fi
 

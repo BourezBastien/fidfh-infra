@@ -113,8 +113,10 @@ t_I1() {
 		echec I1 "coupures de flux de contrôle pendant deux minutes (VPN, proxy de la DMZ, appareil : $coupees ligne(s))"
 }
 
-# noms_internes : les noms internes de l'environnement, un par ligne.
-noms_internes() { local app; for app in intranet suite messagerie sfu-interne monitoring; do fidfh_fqdn "$app"; done; }
+# noms_internes : les noms internes de l'environnement, un par ligne (« fidfh_fqdn »
+# ne termine pas par un retour à la ligne : sans le « echo », les cinq noms
+# n'en formaient qu'un — vu au rodage).
+noms_internes() { local app; for app in intranet suite messagerie sfu-interne monitoring; do fidfh_fqdn "$app"; echo; done; }
 
 # noms_internes_servis : depuis l'appareil, par la porte (TLS reconnu), chaque
 # nom interne répond-il par sa propre application ? Rend « conformes », ou ce
