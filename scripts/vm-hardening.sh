@@ -10,6 +10,8 @@
 #   FIDFH_DOCKER_SOURCES="8080@10.30.0.101/32" \
 #   FIDFH_VPN_ROUTEUR=1 \
 #   FIDFH_ROUTE_VPN="100.64.0.0/10 via 10.10.0.201" \
+#   FIDFH_NAT="10.253.253.0/24 10.30.0.105 udp 40000-40003" \
+#   FIDFH_IP_PUBLIQUE=213.246.57.151 \
 #       bash vm-hardening.sh
 #
 #   FIDFH_SSH_FROM       sources autorisées en SSH (défaut : la passerelle de
@@ -26,10 +28,16 @@
 #   FIDFH_ROUTE_VPN      « plage via adresse » : route de retour vers les pairs
 #                        du VPN, sur la seule machine qu'ils servent sans
 #                        traduction d'adresses ; vide ailleurs.
+#   FIDFH_NAT            traductions de destination, « réseau adresse protocole
+#                        ports » : ce qui, parti d'un réseau de conteneurs à
+#                        l'adresse publique de l'hôte (FIDFH_IP_PUBLIQUE), va
+#                        à « adresse » (l'appareil de test de la visio, qui
+#                        joue un navigateur d'Internet) ; vide ailleurs.
 #
 # Applique : nftables (table fidfh : entrée en refus par défaut, ports publiés
 # par Docker réservés à leurs sources, la VM ne route que ses conteneurs, sans
-# toucher aux chaînes de Docker), sshd aux clés seulement, fail2ban, CrowdSec +
+# toucher aux chaînes de Docker ; table fidfh_nat : les traductions propres au
+# rôle, s'il y en a), sshd aux clés seulement, fail2ban, CrowdSec +
 # bouncer nftables, node_exporter (9100, réservé à la supervision par le
 # pare-feu), deux serveurs de noms, sysctl, mises à jour de sécurité
 # automatiques, auditd, lynis.
@@ -55,13 +63,21 @@ INPUT_UDP=${FIDFH_INPUT_UDP:-}
 DOCKER_SOURCES=${FIDFH_DOCKER_SOURCES:-}
 VPN_ROUTEUR=${FIDFH_VPN_ROUTEUR:-}
 ROUTE_VPN=${FIDFH_ROUTE_VPN:-}
+NAT=${FIDFH_NAT:-}
+IP_PUBLIQUE=${FIDFH_IP_PUBLIQUE:-}
 
 # Une source se écrit « adresse/masque » ; un port « 8080 » ou « 40000-40003 ».
 SOURCE_RX='^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$'
 # Une route de retour vers le VPN : « plage via adresse ».
 ROUTE_RX='^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2} via [0-9]{1,3}(\.[0-9]{1,3}){3}$'
+# Une traduction : « réseau adresse protocole ports ».
+NAT_RX='^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2} [0-9]{1,3}(\.[0-9]{1,3}){3} (tcp|udp) [0-9]{1,5}(-[0-9]{1,5})?$'
 case "$VPN_ROUTEUR" in 1 | "") ;; *) die "FIDFH_VPN_ROUTEUR vaut 1 ou reste vide (lu : $VPN_ROUTEUR)" ;; esac
 [[ -z "$ROUTE_VPN" || $ROUTE_VPN =~ $ROUTE_RX ]] || die "route VPN invalide (attendu « plage via adresse ») : $ROUTE_VPN"
+[ -z "$NAT" ] || [[ $IP_PUBLIQUE =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "FIDFH_IP_PUBLIQUE invalide (une traduction est demandée) : $IP_PUBLIQUE"
+for ligne in $NAT; do
+	[[ $ligne =~ $NAT_RX ]] || die "traduction invalide (attendu « réseau adresse protocole ports ») : $ligne"
+done
 for source in $SSH_FROM; do
 	[[ $source =~ $SOURCE_RX ]] || die "source SSH invalide (attendu adresse/masque) : $source"
 done
@@ -222,6 +238,25 @@ CONF
 	}
 }
 CONF
+	if [ -n "$NAT" ]; then
+		# Les traductions propres au rôle : ce qui, parti d'un réseau de
+		# conteneurs à l'adresse publique de l'hôte, va à la machine qui la
+		# sert — comme depuis Internet (scripts/host-nat.sh), dont les règles ne
+		# prennent que ce qui entre par la carte publique de l'hôte. Docker
+		# traduisant l'adresse source du conteneur en celle de la VM, la
+		# réponse repasse par ici. Une chaîne de traduction, jamais de filtrage.
+		echo 'table inet fidfh_nat'
+		echo 'flush table inet fidfh_nat'
+		echo 'table inet fidfh_nat {'
+		echo '	chain destinations {'
+		echo '		type nat hook prerouting priority dstnat; policy accept;'
+		for ligne in $NAT; do
+			read -r reseau adresse proto ports <<<"$ligne"
+			echo "		ip saddr $reseau ip daddr $IP_PUBLIQUE $proto dport $ports dnat to ${adresse}:${ports}"
+		done
+		echo '	}'
+		echo '}'
+	fi
 } > /etc/nftables.conf
 chmod 644 /etc/nftables.conf
 nft -c -f /etc/nftables.conf || die "règles nftables invalides"

@@ -44,6 +44,18 @@ prod) FIDFH_PREFIX= ;;
 *) die "FIDFH_ENV vaut « test » ou « prod » (lu : $FIDFH_ENV)" ;;
 esac
 
+# L'adresse publique de l'hôte Proxmox : ce qu'Internet joint (traductions de
+# scripts/host-nat.sh, média de la visio compris).
+fidfh_ip_publique() { echo 213.246.57.151; }
+
+# L'hôte, sur le pont de la zone interne : la passerelle des VM de cette zone.
+# La batterie y est jouée : c'est de là qu'elle joint la porte du VPN.
+fidfh_hote_interne() {
+	local ip
+	ip=$(fidfh_ip vpn)
+	echo "${ip%.*}.1"
+}
+
 # --- Table des machines ------------------------------------------------------
 # rôle → « vmid nom pont adresse cœurs mémoire_Mio disque_Gio ».
 # Le second NIC du VPN (coté DMZ) est décrit par fidfh_net1.
@@ -64,10 +76,13 @@ fidfh_params() {
 	drupal-int-test) echo "203 test-drupal-int vmbr1 10.10.0.203 2 2048 12" ;;
 	monitoring-test) echo "204 test-monitoring vmbr1 10.10.0.204 2 2048 16" ;;
 	# Machine de test seulement : un appareil inscrit au VPN, d'où la batterie
-	# joue les tests du réseau interne (tests/batterie/interne.sh). En DMZ —
+	# joue les tests du réseau interne (tests/batterie/interne.sh) et, avec des
+	# navigateurs automatisés, ceux de la visio (applications.sh). En DMZ —
 	# c'est bien un appareil extérieur, qui ne doit rien atteindre de l'interne
-	# hors de son tunnel. Elle n'existe pas en production.
-	poste-test) echo "298 test-poste vmbr2 10.30.0.199 1 1024 8" ;;
+	# hors de son tunnel. Elle n'existe pas en production. Les navigateurs
+	# (pile « poste », service « navigateur ») prennent de la place : image,
+	# puis deux Chromium et leur flux vidéo.
+	poste-test) echo "298 test-poste vmbr2 10.30.0.199 4 6144 24" ;;
 	proxy-prod) echo "110 dmz-proxy vmbr2 10.30.0.2 2 2048 8" ;;
 	keycloak-prod) echo "111 dmz-keycloak vmbr2 10.30.0.10 2 2048 8" ;;
 	frappe-prod) echo "112 dmz-frappe vmbr2 10.30.0.20 4 6144 64" ;;
@@ -197,6 +212,23 @@ fidfh_route_vpn() {
 	esac
 }
 
+# Traductions de destination propres à un rôle : « réseau adresse protocole
+# ports », une par ligne d'espace (table fidfh_nat du durcissement, pour ce qui
+# part de ses conteneurs) ; vide ailleurs.
+# L'appareil de test de la visio joue un navigateur d'Internet : le média de
+# la visio publique part à l'adresse publique de l'hôte. Les traductions de
+# l'hôte (scripts/host-nat.sh) ne prennent que ce qui entre par sa carte
+# publique : parti d'une VM, un paquet à cette adresse arrive à l'hôte
+# lui-même, qui ne sert rien. La VM de l'appareil traduit donc elle-même, pour
+# son seul réseau de navigateurs ; Docker traduisant leur adresse source en
+# celle de la VM, la réponse repasse par elle.
+fidfh_nat() {
+	case "$1" in
+	poste) echo "10.253.253.0/24 $(fidfh_ip sfu) udp 40000-40003" ;;
+	*) echo "" ;;
+	esac
+}
+
 # Ports publiés par Docker réservés à des sources (« port@source ») : sans
 # entrée pour un port, il n'est joignable de l'extérieur ; « * » : tous publics,
 # par conception (le proxy de la DMZ : 80 et 443).
@@ -212,11 +244,12 @@ fidfh_docker_sources() {
 	# DMZ seul — un voisin de la DMZ ne le joint pas hors de lui (vu au rodage :
 	# l'appareil de test l'atteignait). Les noms internes (443, sur l'adresse
 	# interne) : des VM de la zone interne, dont les applications s'authentifient
-	# chez Keycloak Interne, et des pairs du VPN : c'est la porte, où ils
-	# arrivent avec leur adresse NetBird (sans traduction). Le résolveur (53) :
-	# des pairs seuls. Ce que le tunnel apporte, les politiques NetBird le
-	# décident (chaîne « publies » du durcissement).
-	vpn) echo "8080@$(fidfh_ip proxy)/32 443@$(fidfh_ip frappe-int)/32 443@$(fidfh_ip drupal-int)/32 443@$(fidfh_ip monitoring)/32 443@100.64.0.0/10 53@100.64.0.0/10" ;;
+	# chez Keycloak Interne, des pairs du VPN : c'est la porte, où ils
+	# arrivent avec leur adresse NetBird (sans traduction) — et de l'hôte, d'où
+	# la batterie l'éprouve (fidfh_hote_interne). Le résolveur (53) : des pairs
+	# seuls. Ce que le tunnel apporte, les politiques NetBird le décident
+	# (chaîne « publies » du durcissement).
+	vpn) echo "8080@$(fidfh_ip proxy)/32 443@$(fidfh_ip frappe-int)/32 443@$(fidfh_ip drupal-int)/32 443@$(fidfh_ip monitoring)/32 443@$(fidfh_hote_interne)/32 443@100.64.0.0/10 53@100.64.0.0/10" ;;
 	frappe-int) echo "8080@$(fidfh_ip vpn)/32 8090@$(fidfh_ip vpn)/32" ;;
 	drupal-int) echo "8080@$(fidfh_ip vpn)/32" ;;
 	monitoring) echo "3000@$(fidfh_ip vpn)/32 9090@$(fidfh_ip vpn)/32 9093@$(fidfh_ip vpn)/32" ;;

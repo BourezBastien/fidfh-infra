@@ -109,8 +109,14 @@ else
 	# démarrage : elle n'est pas redémarrée pour autant.
 	memoire=$(qm config "$VMID" | awk '$1 == "memory:" { print $2 }')
 	if [ "$memoire" != "$MEM" ]; then
-		etape "Mémoire de la VM : ${memoire} → ${MEM} Mio (la table des machines ; prise en compte au prochain démarrage)"
+		etape "Mémoire de la VM : ${memoire} → ${MEM} Mio (la table des machines ; prise en compte au prochain redémarrage)"
 		qm set "$VMID" --memory "$MEM" >/dev/null
+	fi
+	# Les processeurs suivent la table de la même façon.
+	coeurs=$(qm config "$VMID" | awk '$1 == "cores:" { print $2 }')
+	if [ "$coeurs" != "$CORES" ]; then
+		etape "Processeurs de la VM : ${coeurs} → ${CORES} (la table des machines ; prise en compte au prochain redémarrage)"
+		qm set "$VMID" --cores "$CORES" >/dev/null
 	fi
 	etat=$(qm status "$VMID" | awk '{print $2}')
 	# Taille actuelle du disque virtuel (Gio), lue de sa ligne « scsi0: ».
@@ -196,7 +202,7 @@ blancs_crowdsec="$(fidfh_ip vpn) $(fidfh_ip vpn-dmz) $(fidfh_ip monitoring)${adm
 route_vpn=$(fidfh_route_vpn "$ROLE")
 vm_ssh "env FIDFH_SSH_FROM='$(fidfh_ssh_from "$ROLE")' FIDFH_INPUT_TCP='$(fidfh_input_tcp "$ROLE")' \
 	FIDFH_INPUT_UDP='$(fidfh_input_udp "$ROLE")' FIDFH_DOCKER_SOURCES='$DOCKER_SOURCES' \
-	FIDFH_CROWDSEC_BLANCS='$blancs_crowdsec' \
+	FIDFH_CROWDSEC_BLANCS='$blancs_crowdsec' FIDFH_NAT='$(fidfh_nat "$ROLE")' FIDFH_IP_PUBLIQUE='$(fidfh_ip_publique)' \
 	FIDFH_VPN_ROUTEUR='$([ "$ROLE" = vpn ] && echo 1 || true)' FIDFH_ROUTE_VPN='$route_vpn' bash -s" \
 	<"$REPO_DIR/scripts/vm-hardening.sh"
 echo "  pare-feu, sshd par clé, fail2ban, CrowdSec, node_exporter : appliqués"

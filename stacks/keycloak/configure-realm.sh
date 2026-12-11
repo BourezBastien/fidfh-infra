@@ -202,8 +202,13 @@ if [ -n "${KEYCLOAK_TEST_USERNAME:-}" ]; then
 	for chemin in ${KEYCLOAK_TEST_GROUPS:-}; do
 		id=$(groupe_id "${chemin#/}")
 		[ -n "$id" ] || die "groupe $chemin introuvable"
-		# Déjà membre : la réponse d'erreur est attendue.
-		kc add-element "users/$uuid/groups" -r "$KEYCLOAK_REALM" --value "$id" >/dev/null 2>&1 || true
+		# « add-element » n'existe pas dans kcadm.sh (26.8.2) : « Unmatched
+		# arguments », et — toléré par un « || true » — l'utilisateur restait
+		# hors de ses groupes (vu au rodage). L'appartenance s'écrit par
+		# « update » sur le lien, comme dans la pile « vpn » ; déjà membre, la
+		# commande réussit.
+		kc update "users/$uuid/groups/$id" -r "$KEYCLOAK_REALM" \
+			-s "realm=$KEYCLOAK_REALM" -s "userId=$uuid" -s "groupId=$id" -n >/dev/null
 	done
 	echo "  mot de passe posé, groupes : ${KEYCLOAK_TEST_GROUPS:-aucun}"
 fi

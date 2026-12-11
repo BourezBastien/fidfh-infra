@@ -8,6 +8,51 @@
 EMETTEUR_PUBLIC="https://$(fidfh_fqdn id)/realms/fidfh-public/protocol/openid-connect/auth"
 EMETTEUR_INTERNE="https://$(fidfh_fqdn vpn)/auth/realms/fidfh-interne/protocol/openid-connect/auth"
 REALM_PUBLIC=fidfh-public
+REALM_INTERNE=fidfh-interne
+
+# --- Groupes des comptes de test (kcadm.sh, Keycloak 26.8.2) -----------------------
+# L'outil n'a pas de commande « add-element » : il rend « Unmatched arguments »
+# et le compte reste hors de son groupe (vu au rodage : alice sans aucun groupe,
+# refusée par les sites, et le test A6 qui le lui retirait sans le lui rendre).
+# L'appartenance s'écrit par « update users/<id>/groups/<id> » — la forme que
+# la pile « vpn » utilise —, se lit par « get » du même lien et se retire par
+# « remove ».
+# compte_dans_groupe RÔLE UID GID [REALM]
+compte_dans_groupe() {
+	local realm=${4:-$([ "$1" = keycloak ] && echo "$REALM_PUBLIC" || echo "$REALM_INTERNE")}
+	[ -n "$(kcadmin "$1" get "users/$2/groups/$3" -r "$realm" --fields id 2>/dev/null | identifiants)" ]
+}
+# compte_entre_dans_groupe RÔLE UTILISATEUR GID [REALM] : y entre, s'il n'y est pas.
+compte_entre_dans_groupe() {
+	local role=$1 compte=$2 gid=$3 uid realm=${4:-$([ "$1" = keycloak ] && echo "$REALM_PUBLIC" || echo "$REALM_INTERNE")}
+	uid=$(kcadmin "$role" get users -r "$realm" -q "username=$compte" --fields id | identifiants | head -n 1)
+	[ -n "$uid" ] || return 1
+	compte_dans_groupe "$role" "$uid" "$gid" "$realm" && return 0
+	kcadmin "$role" update "users/$uid/groups/$gid" -r "$realm" -s "realm=$realm" -s "userId=$uid" -s "groupId=$gid" -n >/dev/null
+}
+# identifiant_groupe RÔLE NOM [REALM]
+identifiant_groupe() {
+	local realm=${3:-$([ "$1" = keycloak ] && echo "$REALM_PUBLIC" || echo "$REALM_INTERNE")}
+	kcadmin "$1" get groups -r "$realm" --fields id,name | python3 -c '
+import json, sys
+bruts = sys.stdin.read().strip()
+try:
+    d = json.loads(bruts)
+    d = d if isinstance(d, list) else [d]
+except ValueError:
+    d = [json.loads(ligne) for ligne in bruts.splitlines() if ligne.strip()]
+print(next((o["id"] for o in d if o.get("name") == sys.argv[1]), ""))' "$2"
+}
+# groupes_du_compte_de_test : rend à alice, dans Keycloak Public, les groupes que
+# sa pile lui donne — un essai interrompu a pu les lui retirer. Sans effet
+# s'ils y sont déjà.
+groupes_du_compte_de_test() {
+	local chemin nom gid
+	for chemin in $(texte_vm "$(fidfh_ip keycloak)" "sed -n 's/^KEYCLOAK_TEST_GROUPS=//p' /opt/fidfh/keycloak/.env | tail -n 1" | tr -d '\r"' | tr '/' ' '); do
+		gid=$(identifiant_groupe keycloak "$chemin")
+		[ -n "$gid" ] && compte_entre_dans_groupe keycloak alice "$gid"
+	done
+}
 
 # vers_fournisseur NOM ÉMETTEUR CLIENT [ADRESSE] : un visiteur de l'application
 # est-il renvoyé vers le fournisseur d'identité, avec l'identifiant du client ?
@@ -71,6 +116,9 @@ t_A5() {
 	local mdp r mauvais=""
 	mdp=$(mot_de_passe_test keycloak)
 	[ -n "$mdp" ] && [ "$mdp" != injoignable ] || { echec A5 "mot de passe du compte de test alice introuvable dans la pile keycloak"; return; }
+	# Le compte de test a les groupes que sa pile lui donne (A6 les retire et
+	# les rend ; un essai interrompu a pu le laisser sans).
+	groupes_du_compte_de_test
 	effacer_pots
 	# formations : une seule saisie, retour à la page demandée, session d'alice.
 	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" alice "$mdp")
@@ -105,6 +153,8 @@ docker compose exec -T backend bench --site "$1" execute frappe.db.get_single_va
 FRAPPE
 }
 
+# supprimer_compte_test UID : retire un compte de test de Keycloak Public.
+supprimer_compte_test() { kcadmin keycloak delete "users/$1" -r "$REALM_PUBLIC" >/dev/null; }
 # supprimer_utilisateur_frappe SITE NOM : retire un compte de test d'un site.
 supprimer_utilisateur_frappe() {
 	dans_vm_args "$(fidfh_ip frappe)" "$1" "$2" <<'FRAPPE' >/dev/null 2>&1 || true
@@ -118,25 +168,21 @@ t_A6() {
 	local mdp uid gid avant apres reapres mauvais=""
 	mdp=$(mot_de_passe_test keycloak)
 	uid=$(kcadmin keycloak get users -r "$REALM_PUBLIC" -q username=alice --fields id | identifiants | head -n 1)
-	gid=$(kcadmin keycloak get groups -r "$REALM_PUBLIC" --fields id,name | python3 -c '
-import json, sys
-bruts = sys.stdin.read().strip()
-try:
-	d = json.loads(bruts)
-	d = d if isinstance(d, list) else [d]
-except ValueError:
-	d = [json.loads(ligne) for ligne in bruts.splitlines() if ligne.strip()]
-print(next((o["id"] for o in d if o.get("name") == "lms-student"), ""))')
+	gid=$(identifiant_groupe keycloak lms-student)
 	[ -n "$uid" ] && [ -n "$gid" ] || { echec A6 "alice ou le groupe lms-student introuvable dans Keycloak Public"; return; }
 	effacer_pots
 	se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" alice "$mdp" >/dev/null
 	avant=$(profils_frappe "$(fidfh_fqdn formations)")
 	# Le groupe est retiré ; une nouvelle connexion (autre navigateur) doit
-	# retirer le profil, puis le rendre quand le groupe revient.
+	# retirer le profil, puis le rendre quand le groupe revient. Le retour du
+	# groupe est déclaré dès le retrait : il se joue à la sortie de la batterie
+	# si l'essai s'interrompt entre les deux.
+	remise compte_entre_dans_groupe keycloak alice "$gid"
 	kcadmin keycloak remove "users/$uid/groups/$gid" -r "$REALM_PUBLIC" >/dev/null
 	se_connecter "$POT_B" "https://$(fidfh_fqdn formations)/courses" alice "$mdp" >/dev/null
 	apres=$(profils_frappe "$(fidfh_fqdn formations)")
-	kcadmin keycloak add-element "users/$uid/groups" -r "$REALM_PUBLIC" --value "$gid" >/dev/null
+	compte_entre_dans_groupe keycloak alice "$gid" || mauvais="$mauvais groupe-non-rendu(kcadm)"
+	remise_faite compte_entre_dans_groupe keycloak alice "$gid"
 	effacer_pots
 	se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" alice "$mdp" >/dev/null
 	reapres=$(profils_frappe "$(fidfh_fqdn formations)")
@@ -148,14 +194,20 @@ print(next((o["id"] for o in d if o.get("name") == "lms-student"), ""))')
 }
 
 t_A7() {
-	local site chemin code corps mauvais="" mdp
-	# Le paramètre de contournement ne garde que la page de connexion : toute
-	# autre page d'un visiteur part vers Keycloak.
+	local site chemin code corps mauvais="" mdp page
+	# Toute page d'un visiteur part vers Keycloak, le paramètre de
+	# contournement compris. Une seule exception, voulue (fidfh_sso,
+	# should_redirect) : avec « sso_redirect_all », il garde la page de
+	# connexion. Elle n'offre alors aucun moyen d'entrer : le mot de passe
+	# local est désactivé (contrôlé ci-dessous), il n'y a pas de formulaire de
+	# mot de passe — contrôlé ici — et il ne reste que le fournisseur.
 	for site in formations chat; do
-		for chemin in "/?no_sso=1" "/login" "/login?no_sso=1&redirect-to=/app" "/courses" "/about"; do
+		for chemin in "/?no_sso=1" "/login" "/courses" "/about" "/app" "/meet/une-salle"; do
 			code=$(code_chemin "https://$(fidfh_fqdn "$site")$chemin")
 			[ "$code" = 302 ] || mauvais="$mauvais $site$chemin($code)"
 		done
+		page=$(curl -s -m 15 "https://$(fidfh_fqdn "$site")/login?no_sso=1&redirect-to=/app")
+		grep -q 'type="password"' <<<"$page" && mauvais="$mauvais $site(formulaire-de-mot-de-passe-sur-la-page-gardée)"
 	done
 	# Le mot de passe local est refusé par réglage du site, et ne suffit pas.
 	for site in formations chat; do
@@ -169,8 +221,10 @@ t_A7() {
 	connecte_comme "$POT_A" "$(fidfh_fqdn formations)" alice@fidfh.org && mauvais="$mauvais mot-de-passe-local(session ouverte)"
 	effacer_pots
 	# L'extranet : inscription, mot de passe oublié, départs vers Keycloak et
-	# retour de rappel sans session, tous fermés à un visiteur.
-	for chemin in /user/register /user/password /openid-connect/keycloak "/openid-connect/callback?code=x&state=y&client=keycloak"; do
+	# retour de rappel sans session, tous fermés à un visiteur. Le rappel de
+	# Keycloak est « /openid-connect/keycloak » (route d'openid_connect :
+	# /openid-connect/{openid_connect_client}).
+	for chemin in /user/register /user/password /openid-connect/keycloak "/openid-connect/keycloak?code=x&state=y"; do
 		code=$(code_chemin "https://$(fidfh_fqdn extranet)$chemin")
 		[ "$code" = 403 ] || mauvais="$mauvais extranet$chemin($code)"
 	done
@@ -185,6 +239,7 @@ t_A8() {
 	# Un compte sans aucun groupe, créé le temps du test dans Keycloak Public.
 	kcadmin keycloak create users -r "$REALM_PUBLIC" -s "username=$nom" -s enabled=true -s emailVerified=true -s firstName=Batterie -s lastName=SansGroupe -s "email=$nom@fidfh.org" >/dev/null || { echec A8 "création du compte de test refusée par Keycloak"; return; }
 	uid=$(kcadmin keycloak get users -r "$REALM_PUBLIC" -q "username=$nom" --fields id | identifiants | head -n 1)
+	[ -n "$uid" ] && remise supprimer_compte_test "$uid"
 	printf '%s\n' "$mdp_bob" | kcadmin keycloak set-password -r "$REALM_PUBLIC" --username "$nom" --new-password @secret >/dev/null || { echec A8 "mot de passe du compte de test refusé par Keycloak"; return; }
 	effacer_pots
 	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" "$nom" "$mdp_bob")
@@ -198,7 +253,7 @@ t_A8() {
 	connecte_extranet "$POT_A" && mauvais="$mauvais extranet(session ouverte)"
 	effacer_pots
 	unset mdp_bob
-	[ -n "$uid" ] && kcadmin keycloak delete "users/$uid" -r "$REALM_PUBLIC" >/dev/null
+	[ -n "$uid" ] && supprimer_compte_test "$uid" && remise_faite supprimer_compte_test "$uid"
 	supprimer_utilisateur_frappe "$(fidfh_fqdn formations)" "$nom@fidfh.org"
 	supprimer_utilisateur_frappe "$(fidfh_fqdn chat)" "$nom@fidfh.org"
 	[ -z "$mauvais" ] && ok_test A8 "un compte sans groupe requis : connexion refusée sur formations, chat et extranet, sans session" || echec A8 "$mauvais"

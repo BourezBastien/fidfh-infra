@@ -103,6 +103,29 @@ echec() { noter "$1" ECHEC "${2:-}"; }
 manuel() { noter "$1" MANUEL "${2:-}"; }
 absent() { noter "$1" ABSENT "${2:-}"; }
 
+# Remises en état : un test qui change durablement quelque chose (retirer un
+# groupe à un compte de test, laisser une réunion ouverte) déclare ici la
+# fonction de la batterie qui le rend, avec ses arguments, et l'efface quand il
+# l'a rendu lui-même. Ce qui reste est joué à la sortie, même sur un arrêt
+# forcé — un test interrompu ne laisse pas l'essai suivant partir d'un état
+# faussé (vu au rodage : A6 interrompu, le compte de test sans son groupe, et
+# A5, A6, A9 en échec derrière).
+REMISES_NOM=() REMISES_ARGS=()
+remise() { REMISES_NOM+=("$1"); REMISES_ARGS+=("${*:2}"); }
+remise_faite() {
+	local i
+	for i in "${!REMISES_NOM[@]}"; do
+		if [ "${REMISES_NOM[$i]}" = "$1" ] && [ "${REMISES_ARGS[$i]}" = "${*:2}" ]; then unset 'REMISES_NOM[i]' 'REMISES_ARGS[i]'; fi
+	done
+}
+remises_en_etat() {
+	local i
+	for i in "${!REMISES_NOM[@]}"; do
+		"${REMISES_NOM[$i]}" ${REMISES_ARGS[$i]} >/dev/null 2>&1 || echo "  ! remise en état échouée : ${REMISES_NOM[$i]} ${REMISES_ARGS[$i]}" >&2
+	done
+}
+trap remises_en_etat EXIT
+
 # --- Accès -----------------------------------------------------------------------
 # dans_vm IP : exécute en root dans la VM le script lu sur l'entrée standard.
 dans_vm() { "${SSH_VM[@]}" "bastien@$1" 'sudo -n bash -s'; }
@@ -202,13 +225,18 @@ effacer_pots() { rm -f "$POT_A" "$POT_B"; }
 # « keycloak » ou « vpn », par kcadm.sh dans son conteneur. Le mot de passe de
 # l'administrateur passe par l'entrée standard du conteneur ; la session est
 # effacée ensuite. Dans les arguments, « @secret » prend la valeur d'une ligne
-# de l'entrée standard de SSH (un mot de passe de compte de test), dans l'ordre.
+# de l'entrée standard de la fonction (un mot de passe de compte de test), dans
+# l'ordre : ces lignes suivent le script sur l'entrée standard de SSH, où
+# « read » les prend (vu au rodage : le script parti seul, le mot de passe
+# lu était vide, et le compte de test gardait un mot de passe vide).
 # L'outil est appelé par son chemin : le shell non interactif du conteneur n'a
 # pas son dossier dans le PATH.
 kcadmin() {
-	local role=$1
+	local role=$1 lignes=""
 	shift
-	dans_vm_args "$(fidfh_ip "$role")" "$(fidfh_stack "$role")" "$@" <<'KC'
+	if [[ " $* " == *" @secret "* ]]; then lignes=$(cat); fi
+	{
+		cat <<'KC'
 cd "/opt/fidfh/$1" || exit 1
 shift
 mdp=$(sed -n 's/^KEYCLOAK_ADMIN_PASSWORD=//p' .env | tail -n 1)
@@ -225,6 +253,8 @@ for argument in "$@"; do
 done
 printf '%s\n' "$mdp" | docker compose exec -T keycloak bash -c 'read -r mdp; trap "rm -f /tmp/kcadm.batterie" EXIT; kcadm=/opt/keycloak/bin/kcadm.sh; "$kcadm" config credentials --server http://127.0.0.1:8080 --realm master --user "$1" --password "$mdp" --config /tmp/kcadm.batterie >/dev/null 2>&1 || { echo "administration-refusee" >&2; exit 1; }; shift; "$kcadm" "$@" --config /tmp/kcadm.batterie' kcadm-batterie "$compte" "${args[@]}"
 KC
+		printf '%s' "$lignes"
+	} | dans_vm_args "$(fidfh_ip "$role")" "$(fidfh_stack "$role")" "$@"
 }
 # identifiants : les identifiants (un par ligne) que rend une commande.
 identifiants() { grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | sort -u; }
