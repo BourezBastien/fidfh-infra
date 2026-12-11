@@ -204,7 +204,15 @@ printf 'nameserver 1.1.1.1\nnameserver 9.9.9.9\noptions timeout:2 attempts:2\n' 
 # allume le transfert IP de la VM, dont le routeur a besoin : contrôlé, pas supposé.
 modprobe tun 2>/dev/null || true
 echo tun > /etc/modules-load.d/fidfh-tun.conf
-[ -e /run/xtables.lock ] || : > /run/xtables.lock
+# Le verrou vit sur tmpfs. Au démarrage de la VM, Docker relance le routeur
+# avant qu'il n'existe, et le crée en répertoire : le montage échoue pour de
+# bon (conteneur sorti en 127, plus de pair de routage — vu au premier
+# redémarrage de l'hôte, le 2026-12-12). Même remède que le poste : le
+# fichier est exigé avant Docker (tmpfiles, joué par sysinit, dont Docker
+# dépend), et réparé ici s'il a déjà été créé autrement qu'en fichier.
+[ -f /run/xtables.lock ] || { rm -rf /run/xtables.lock; : > /run/xtables.lock; }
+printf 'f /run/xtables.lock 0600 root root -\n' > /etc/tmpfiles.d/fidfh-xtables.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/fidfh-xtables.conf
 [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ] ||
 	die "la VM ne transfère pas les paquets (net.ipv4.ip_forward vaut 0) : le démon Docker ne l a pas allumé"
 ok "paramètres écrits dans .env ; fichiers du routeur écrits (conf/routeur)"

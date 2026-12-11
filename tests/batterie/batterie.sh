@@ -413,31 +413,78 @@ t_S3() {
 }
 
 # Second temps de S3 : chaque VM revient seule, et sa pile passe ses contrôles.
-S3_apres() {
-	local role ip n mauvais="" pile
-	for role in "${ROLES[@]}"; do
-		ip=$(fidfh_ip "$role")
-		n=0
-		until joignable "$ip"; do
-			n=$((n + 1))
-			[ "$n" -lt 120 ] || break
-			sleep 5
-		done
-		[ "$n" -lt 120 ] || { mauvais="$mauvais $role(non revenue)"; continue; }
-		# « grep -c » sort en erreur quand il ne compte rien : sans le « || true »,
-		# une pile conforme faisait sortir SSH en erreur et la VM passait pour
-		# injoignable — tout le test échouait sur des piles en bonne santé.
-		pile=$(dans_vm_args "$ip" "$(fidfh_stack "$role")" "$role" 2>/dev/null <<'CONTROLE' || true
-cd "/opt/fidfh/$1" || exit 1
-FIDFH_ROLE=$2 bash check.sh 2>&1 | /usr/bin/grep -c -E 'ECHEC|ARRÊT' || true
-CONTROLE
-)
-		case "${pile:-injoignable}" in
-		0) ;;
-		injoignable) mauvais="$mauvais $role(injoignable)" ;;
-		*) mauvais="$mauvais $role(${pile} ligne(s) en échec)" ;;
-		esac
+# Les neuf VM sont attendues en parallèle : au retour de l'hôte elles démarrent
+# toutes à la fois, et le temps du test est celui de la plus lente, pas leur
+# somme.
+#
+# Deux leçons du premier redémarrage de l'hôte (2026-12-12) :
+#   - les contrôles se lancent comme role.sh les lance, avec leur environnement
+#     (rôle, environnement, adresse) : sans l'adresse, ceux de keycloak et de
+#     frappe s'arrêtaient avant leur premier contrôle (« FIDFH_IP : unbound
+#     variable »), et la pile passait pour mal revenue ;
+#   - SSH répond avant que la pile soit levée : Docker relance ses conteneurs,
+#     Keycloak met une minute à s'éveiller, et le contrôle du proxy va par
+#     Cloudflare jusqu'à Keycloak. On attend donc que les conteneurs soient
+#     levés, puis on laisse à la pile trois essais — ce qui reste en échec est
+#     un défaut, pas une lenteur (ce premier redémarrage en a montré deux :
+#     routeur du VPN sans son verrou d'iptables, Prometheus non relancé).
+# Ce qui est compté : une ligne « ECHEC », un script « ARRÊT », une « ERREUR »
+# fatale — ou un contrôle qui sort en erreur sans rien dire.
+# Le script lu dans la VM : $1 la pile, puis le rôle, l'environnement, le
+# préfixe des noms et l'adresse. Le code de sortie passe par la dernière ligne.
+S3_CONTROLE='
+cd "/opt/fidfh/$1" || exit 3
+shift
+export FIDFH_ROLE="$1" FIDFH_ENV="$2" FIDFH_PREFIX="$3" FIDFH_IP="$4"
+bash check.sh 2>&1
+echo "CODE_DU_CONTROLE $?"
+'
+# s3_une_vm RÔLE DOSSIER : écrit « ok », ou le détail de l échec, dans DOSSIER/RÔLE.
+s3_une_vm() {
+	local role=$1 D=$2 ip n=0 sortie code essai
+	ip=$(fidfh_ip "$role")
+	until joignable "$ip"; do
+		n=$((n + 1)); [ "$n" -lt 120 ] || { echo "non revenue" >"$D/$role"; return; }
+		sleep 5
 	done
+	# La pile se lève tant qu'un conteneur est encore en création, en reprise,
+	# en pause, ou que sa vérification de santé n'a pas conclu.
+	n=0
+	while true; do
+		sortie=$(dans_vm_args "$ip" <<'ETAT' 2>/dev/null
+docker ps -a --format '{{.State}} {{.Status}}'
+ETAT
+		) || sortie="injoignable"
+		grep -q -E '^(created|restarting|paused) |healthstarting' <<<"$sortie" || break
+		n=$((n + 1)); [ "$n" -lt 60 ] || break
+		sleep 10
+	done
+	for essai in 1 2 3; do
+		dans_vm_args "$ip" "$(fidfh_stack "$role")" "$role" "$FIDFH_ENV" "$FIDFH_PREFIX" "$ip" <<<"$S3_CONTROLE" >"$D/$role.sortie" 2>&1
+		code=$(sed -n 's/^CODE_DU_CONTROLE //p' "$D/$role.sortie" | tail -n 1)
+		if [ "${code:-sans}" = 0 ] && ! grep -q -E 'ECHEC|ARRÊT|^ERREUR' "$D/$role.sortie"; then
+			echo ok >"$D/$role"; return
+		fi
+		[ "$essai" -lt 3 ] || break
+		sleep 30
+	done
+	{
+		printf '%s ligne(s) en échec, code %s' "$(grep -c -E 'ECHEC|ARRÊT' "$D/$role.sortie")" "${code:-inconnu}"
+		grep -m 2 -E 'ECHEC|ARRÊT|^ERREUR' "$D/$role.sortie" | sed 's/^ */ : /' | cut -c1-150 | tr '\n' ' '
+		echo
+	} >"$D/$role"
+}
+S3_apres() {
+	local role D mauvais="" detail
+	D=$(mktemp -d /dev/shm/fidfh-s3.XXXXXX)
+	chmod 700 "$D"
+	for role in "${ROLES[@]}"; do s3_une_vm "$role" "$D" & done
+	wait
+	for role in "${ROLES[@]}"; do
+		detail=$(<"$D/$role")
+		[ "$detail" = ok ] || mauvais="$mauvais $role($detail)"
+	done
+	rm -rf "$D"
 	if [ -z "$mauvais" ]; then ok_test S3 "après le redémarrage de l'hôte : les 9 VM sont revenues seules (Clevis → Tang) et leurs piles passent leurs contrôles"
 	else echec S3 "après le redémarrage de l'hôte :$mauvais"; fi
 }

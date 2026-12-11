@@ -109,7 +109,8 @@ bash tests/batterie/batterie.sh --armer-redemarrage
 #   contrôles, puis l'hôte redémarre une minute plus tard
 bash tests/batterie/batterie.sh --suite-redemarrage
 #   après le retour : les VM se sont déverrouillées seules (Tang),
-#   et chaque pile repasse ses contrôles
+#   et chaque pile repasse ses contrôles — lancés comme par role.sh, une
+#   fois les conteneurs levés, avec trois essais par pile
 ```
 
 ### Le jouet de navigation et les navigateurs automatisés
