@@ -17,7 +17,10 @@
 #                                                        usage_limit (0 : sans limite),
 #                                                        auto_groups, revoked}
 #   PUT, DELETE    /api/setup-keys/{id}               PUT : {revoked, auto_groups}
-#   GET            /api/groups?name=…  /api/peers?name=…   (filtre : nom exact)
+#   GET            /api/groups?name=…  /api/peers?name=… /api/peers?ip=…
+#                  (pour les pairs, un « LIKE » : la sous-chaîne suffit —
+#                  management/server/store/sql_store_peer.go, v0.85.0 ; les
+#                  fonctions ci-dessous comparent le nom et l'adresse exacts)
 #   GET, POST      /api/networks                      {name, description}
 #   GET, POST      /api/networks/{id}/resources       {name, description, address, enabled, groups}
 #   PUT            /api/networks/{id}/resources/{id}
@@ -110,14 +113,32 @@ try:
     objets = json.load(sys.stdin)
 except ValueError:
     objets = None
-if not objets:
-    sys.exit(0)
-if isinstance(objets, dict):
-    objets = [objets]
-for objet in objets:
-    if objet.get("name") == sys.argv[1] and objet.get("id"):
+for objet in objets or []:
+    if isinstance(objet, dict) and objet.get("name") == sys.argv[1] and objet.get("id"):
         print(objet["id"])
 ' "$1"
+}
+
+# id_par_ip NOM IP : l identifiant du pair de ce nom dont l adresse NetBird est
+# IP ; ids_orphelins NOM IP : ceux des pairs de ce nom dont elle ne l est pas.
+# Un appareil réinscrit reçoit un nouveau pair et son ancien reste au registre
+# (vu au rodage : le retrait portait sur l ancien pair, hors ligne, et le
+# pair vivant gardait son tunnel). C est l adresse qui les distingue.
+id_par_ip() { pairs_par_ip "$1" "$2" meme; }
+ids_orphelins() { pairs_par_ip "$1" "$2" autre; }
+pairs_par_ip() {
+	python3 -c '
+import json, sys
+try:
+    objets = json.load(sys.stdin)
+except ValueError:
+    objets = None
+for objet in objets or []:
+    if not isinstance(objet, dict) or objet.get("name") != sys.argv[1] or not objet.get("id"):
+        continue
+    if (objet.get("ip") == sys.argv[2]) == (sys.argv[3] == "meme"):
+        print(objet["id"])
+' "$1" "$2" "$3"
 }
 
 # regles_de_politique : les règles d une politique telle que GET la rend, mises

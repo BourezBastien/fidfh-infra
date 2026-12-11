@@ -228,6 +228,9 @@ t_I3() {
 # mise en route réutilisable — avec une nouvelle adresse. Révoquer un appareil
 # pour de bon, c'est donc le retirer ET que son inscription ne soit pas
 # rejouable : clé à usage unique, clé révoquée depuis, ou inscription par SSO.
+# Et le retrait vise le pair de son adresse : réinscrit, un appareil reçoit un
+# nouveau pair, l'ancien reste au registre, et le filtre « ?name= » de l'API
+# ne demande qu'une sous-chaîne (vu au rodage : id_par_ip, pile « vpn »).
 I4_PRELUDE=$(cat <<'PRELUDE'
 cd /opt/fidfh/vpn || exit 1
 . /opt/fidfh/common/lib.sh
@@ -280,10 +283,19 @@ t_I4() {
 	# l'appareil avec la clé de l'essai : il reprend d'abord son inscription.
 	if texte_vm "$(poste_ip)" '[ -s /root/.fidfh-poste-cle-origine ] && echo a-reprendre' | grep -q a-reprendre; then i4_poste_retablir; fi
 	poste_connecte || { echec I4 "appareil de test avant l'essai : $(poste_etat)"; return; }
-	local porte cle id_cle retire etat="" ouverts revient="" ouverts_apres n=0
+	local porte cle id_cle retire etat="" ouverts revient="" ouverts_apres n=0 tunnel tunnel2
 	porte=$(fidfh_ip vpn):443
-	# Une clé restée d'un essai interrompu (même nom) est supprimée d'abord.
-	i4_dans_vpn 'appeler GET /setup-keys
+	# L'adresse NetBird de l'appareil, avant son inscription d'essai.
+	tunnel=$(texte_vm "$(poste_ip)" "ip -4 -o addr show dev wt0 | awk '{print \$4}' | cut -d/ -f1")
+	[ -n "$tunnel" ] || { echec I4 "adresse NetBird de l appareil illisible : $(poste_etat)"; return; }
+	# D'un essai précédent, restent au registre l'ancien pair de l'appareil
+	# (il en reçoit un autre à chaque inscription) et la clé à usage unique,
+	# si l'essai s'est interrompu : tous deux supprimés. Le pair vivant —
+	# celui de l'adresse de l'appareil — n'est pas touché.
+	i4_dans_vpn 'appeler GET "/peers?name='"${FIDFH_PREFIX}poste-batterie"'"
+[ "$API_CODE" = 200 ] || { echo "lecture des pairs : code $API_CODE"; exit 0; }
+for id in $(ids_orphelins "'"${FIDFH_PREFIX}poste-batterie"'" "'"$tunnel"'" <<< "$RETOUR"); do appeler DELETE "/peers/$id"; done
+appeler GET /setup-keys
 [ "$API_CODE" = 200 ] || { echo "lecture des clés : code $API_CODE"; exit 0; }
 for id in $(ids_par_nom "'"${FIDFH_PREFIX}poste-i4"'" <<< "$RETOUR"); do appeler DELETE "/setup-keys/$id"; done' >/dev/null
 	# Une clé de mise en route à usage unique pour l'essai : une heure, un seul
@@ -304,10 +316,14 @@ printf "%s %s\n" "$(champ id <<< "$RETOUR")" "$cle"')
 		echec I4 "l appareil ne s inscrit pas avec une clé de mise en route à usage unique : $(poste_etat)"
 		return
 	fi
+	# L'appareil inscrit a un nouveau pair, à une nouvelle adresse : c'est lui
+	# que l'essai retire — par son adresse (id_par_ip, pile « vpn »).
+	tunnel2=$(texte_vm "$(poste_ip)" "ip -4 -o addr show dev wt0 | awk '{print \$4}' | cut -d/ -f1")
+	[ -n "$tunnel2" ] && [ "$tunnel2" != "$tunnel" ] || { i4_poste_retablir; echec I4 "inscrit avec la clé à usage unique, l appareil garde son pair d origine : $(poste_etat)"; return; }
 	retire=$(i4_dans_vpn 'appeler GET "/peers?name='"${FIDFH_PREFIX}poste-batterie"'"
-[ "$API_CODE" = 200 ] || { echo "lectures des pairs : code $API_CODE"; exit 0; }
-id=$(id_par_nom "'"${FIDFH_PREFIX}poste-batterie"'" <<< "$RETOUR")
-[ -n "$id" ] || { echo "l appareil n est pas inscrit"; exit 0; }
+[ "$API_CODE" = 200 ] || { echo "lecture des pairs : code $API_CODE"; exit 0; }
+id=$(id_par_ip "'"${FIDFH_PREFIX}poste-batterie"'" "'"$tunnel2"'" <<< "$RETOUR")
+[ -n "$id" ] || { echo "l appareil n est pas au registre à l adresse de son tunnel"; exit 0; }
 appeler DELETE "/peers/$id"
 echo "suppression : code $API_CODE"')
 	[[ "$retire" == "suppression : code 200" ]] || { i4_poste_retablir; echec I4 "révocation par l API NetBird : $retire"; return; }
