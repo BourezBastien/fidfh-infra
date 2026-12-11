@@ -57,14 +57,19 @@ ok "compose.yaml et compose.caddy.yaml : ceux de la pile Frappe"
 
 etape "Pile Suite : préparation du .env"
 fidfh_secrets_partages
-# Zone interne : le SFU est sur cette même VM (pile « sfu », passée juste avant)
-# et exporte son secret à destination de ce passage ; l'hôte ne l'apporte qu'au
-# passage suivant. Le fichier est celui de cette VM (0600, root).
-if [ "$INTERNE" = 1 ] && [ -z "${SFU_SECRET:-}" ] && [ -f /opt/fidfh/.secrets-export.env ]; then
-	set -a
-	# shellcheck disable=SC1091
-	. /opt/fidfh/.secrets-export.env
-	set +a
+# Zone interne : le SFU est sur cette même VM (pile « sfu », passée juste
+# avant, qui exporte son secret dans /opt/fidfh/.secrets-export.env). Le
+# seul SFU que le site interne puisse joindre est celui-là : son secret
+# vient de CETTE ligne, même si l'environnement porte déjà celui du SFU
+# public — apporté par l'hôte (fidfh_secrets_partages) pour la zone
+# publique, et seul bon là-bas (vu le 2026-12-11 : le site interne signait
+# avec le secret du SFU public, que le SFU interne refusait).
+if [ "$INTERNE" = 1 ]; then
+	secret=$(grep "^SFU_SECRET=..*" /opt/fidfh/.secrets-export.env 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d "\r" || true)
+	[ -n "$secret" ] ||
+		die "SFU_SECRET manque dans /opt/fidfh/.secrets-export.env : lancer d'abord « role.sh frappe-int $FIDFH_ENV » (la pile « sfu » de cette VM l'y exporte au même passage)"
+else
+	secret=${SFU_SECRET:-}
 fi
 env_init
 env_set COMPOSE_PROJECT_NAME fidfh-suite
@@ -121,6 +126,9 @@ else
 	[ -n "$secret" ] || die "SSO_PUBLIC_FRAPPE manque : lancer d'abord « role.sh keycloak $FIDFH_ENV », puis « role.sh frappe »"
 fi
 env_set KEYCLOAK_CLIENT_SECRET "$secret"
+# Empreinte du secret du SFU apporté à ce passage : les contrôles la
+# confrontent à celle que le site connaît, sans afficher les valeurs.
+empreinte_sfu=$(printf '%s' "$secret" | sha256sum | cut -c1-16)
 unset secret
 env_secret DB_PASSWORD
 env_secret ADMIN_PASSWORD
@@ -207,6 +215,19 @@ PY
 fi
 
 etape "Contrôles"
+# Le site signe les jetons du SFU avec le secret que ce SFU vérifie.
+site_sfu=$(docker compose exec -T backend "$PY" - "$nom" <<'PY'
+import hashlib, sys
+
+import frappe
+
+frappe.init(site=sys.argv[1], sites_path="sites")
+frappe.connect()
+print(hashlib.sha256((frappe.conf.sfu_secret or "").encode()).hexdigest()[:16])
+frappe.destroy()
+PY
+) || site_sfu=""
+controle "secret du SFU partagé avec le site" "$empreinte_sfu" "$site_sfu"
 # Un visiteur non connecté demande la page d'accueil : il part vers Keycloak.
 reponse=$(curl -s -o /dev/null -m 30 -D - -H "Host: $nom" -H "X-Forwarded-Proto: https" "http://$FIDFH_IP:$PORT/")
 code=$(head -n 1 <<< "$reponse" | tr -d '\r' | awk '{print $2}')
