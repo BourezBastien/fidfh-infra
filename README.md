@@ -157,8 +157,8 @@ Pas encore là :
 - **Une passe complète de la batterie à 39/39**, deux fois de suite, sur
   machines détruites et recréées de zéro (`scripts/recree-machines-test.sh`).
   R1 et R2 se jouent depuis le poste (`tests/batterie/depuis-le-poste.sh`) ;
-  les tests V2 à V5 attendent les navigateurs automatisés
-  (`tests/batterie/visio.sh`, en cours d'écriture).
+  les tests V de la visio se jouent avec les navigateurs automatisés
+  (`tests/batterie/visio.sh`).
 - **Les notifications de production** : en test, les alertes vont aux puits de
   réception de la pile de supervision (le test M4 compte ce qu'ils reçoivent) ;
   pour la production, les paramètres SMTP et le webhook Discord restent à
