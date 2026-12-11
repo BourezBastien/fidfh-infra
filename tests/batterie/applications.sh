@@ -1,9 +1,9 @@
 # shellcheck shell=bash
 #
 # tests/batterie/applications.sh — tests A1 à A9 (connexion unique et
-# applications) et V1 à V5 (visio) de la batterie. Chargé par batterie.sh, qui
-# fournit les fonctions d'accès (code_chemin, ou_chemin, se_connecter, demande,
-# kcadmin…) et les quatre façons de noter un test.
+# applications) de la batterie. Chargé par batterie.sh, qui fournit les
+# fonctions d'accès (code_chemin, ou_chemin, se_connecter, demande, kcadmin…)
+# et les quatre façons de noter un test.
 
 EMETTEUR_PUBLIC="https://$(fidfh_fqdn id)/realms/fidfh-public/protocol/openid-connect/auth"
 EMETTEUR_INTERNE="https://$(fidfh_fqdn vpn)/auth/realms/fidfh-interne/protocol/openid-connect/auth"
@@ -297,25 +297,4 @@ t_A9() {
 	[ -z "$mauvais" ] && ok_test A9 "déconnexion : session du site fermée, puis celle de Keycloak (confirmation donnée), le compte est redemandé ; retours falsifiés refusés sans boucle" || echec A9 "$mauvais"
 }
 
-# === Visio ========================================================================
-# livree_visio : le site de la visio répond-il (plus d'erreur « site inconnu ») ?
-livree_visio() { [ "$(code_chemin "https://$(fidfh_fqdn visio)/meet/une-salle")" != 404 ]; }
-
-t_V1() {
-	local r
-	livree_visio || { absent V1 "le site de la visio (Frappe Suite) n'est pas déployé"; return; }
-	# Un visiteur qui demande la racine part vers Keycloak ; le lien d'invité
-	# d'une salle reste ouvert.
-	r=$(vers_fournisseur "$(fidfh_fqdn visio)" "$EMETTEUR_PUBLIC" frappe_public)
-	[[ "$r" == "302 frappe_public" ]] || { echec V1 "visio : $r"; return; }
-	code=$(code_chemin "https://$(fidfh_fqdn visio)/meet/une-salle")
-	case "$code" in
-	200) ok_test V1 "visio : visiteur renvoyé vers Keycloak ; le lien d'invité d'une salle est servi sans compte" ;;
-	*) echec V1 "lien d'invité /meet/une-salle : code $code" ;;
-	esac
-}
-
-t_V2() { livree_visio && echec V2 "site livré : admission d'un invité par son prénom à écrire" || absent V2 "le site de la visio (Frappe Suite) n'est pas déployé"; }
-t_V3() { livree_visio && echec V3 "site livré : salle d'attente à écrire" || absent V3 "le site de la visio (Frappe Suite) n'est pas déployé"; }
-t_V4() { livree_visio && echec V4 "site livré : création de réunion refusée à un visiteur à écrire" || absent V4 "le site de la visio (Frappe Suite) n'est pas déployé"; }
-t_V5() { livree_visio && echec V5 "site livré : visio interne sous VPN à écrire" || absent V5 "le site de la visio (Frappe Suite) n'est pas déployé"; }
+# Les tests V (visio) sont dans visio.sh, chargé après celui-ci.

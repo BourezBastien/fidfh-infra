@@ -15,8 +15,8 @@
 #   bash tests/batterie/batterie.sh --suite-redemarrage    S3, second temps : toutes
 #                   les VM sont revenues seules, et chaque pile passe ses contrôles
 #
-# Les tests d'applications et de visio (A, V) sont dans applications.sh, ceux
-# de l'interne et de la supervision (I, M) dans interne.sh.
+# Les tests d'applications (A) sont dans applications.sh, ceux de la visio (V)
+# dans visio.sh, ceux de l'interne et de la supervision (I, M) dans interne.sh.
 #
 # Un test se termine par l'un des quatre états :
 #   OK      contrôlé, conforme ;
@@ -770,6 +770,7 @@ t_R6() {
 
 # === SSO, applications, visio, interne, supervision ===============================
 . "$ICI/applications.sh"
+. "$ICI/visio.sh"
 . "$ICI/interne.sh"
 
 # === Déroulé ----------------------------------------------------------------------

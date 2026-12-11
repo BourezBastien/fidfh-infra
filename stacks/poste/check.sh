@@ -10,11 +10,15 @@
 #   tunnel monté dans la VM (adresse NetBird sur wt0) ;
 #   les ressources du VPN sont routées par le tunnel : la porte (la VM du
 #   VPN), le SFU de la visio interne, l'hôte ;
+#   navigateurs de la batterie : image présente, paquet Python à la version de
+#   l'image, Chromium se lance puis se ferme ; la table fidfh_nat conduit le
+#   média des navigateurs au SFU de la visio ; sous-réseau du réseau des
+#   navigateurs ;
 #   pare-feu de la VM chargé (table inet fidfh) ; .env en 0600.
 #
-# Ce qu'aucun contrôle d'ici ne prouve : ce que l'appareil atteint
-# réellement, et ce qui lui est refusé. Les tests I de la batterie
-# (tests/batterie/interne.sh) l'éprouvent depuis cette VM.
+# Ce qu'aucun contrôle d'ici ne prouve : ce que l'appareil atteint réellement,
+# et ce que deux navigateurs y jouent. Les tests I (réseau interne) et V
+# (visio) de la batterie l'éprouvent depuis cette VM.
 #
 # Aucun secret ne s'affiche.
 
@@ -109,6 +113,46 @@ for cible in "$(fidfh_ip vpn) : la porte (HTTPS et DNS des noms internes)" \
 		ko "ressource du VPN non routée par le tunnel : ${cible#* : } (${adresse} ; réseaux et pair de routage : setup-key.sh de la pile « vpn »)"
 	fi
 done
+
+# --- Navigateurs de la batterie (profil « navigateur ») -----------------------------
+# L'image est là, le paquet Python s'y importe à la version de l'image, un
+# Chromium se lance puis se ferme ; la table fidfh_nat porte la règle qui
+# conduit le média des navigateurs au SFU de la visio, et le réseau des
+# navigateurs a son sous-réseau fixe — celui que vise la traduction.
+version=$(sed -n 's|^[[:space:]]*image: mcr.microsoft.com/playwright/python:v\([0-9.]*\)-.*|\1|p' compose.yaml | head -n 1)
+if [ -n "$version" ] && [ -n "$(docker image inspect -q "mcr.microsoft.com/playwright/python:v${version}-noble" 2>/dev/null)" ]; then
+	ok "image des navigateurs présente : Playwright ${version}"
+else
+	ko "image des navigateurs absente (ou version illisible dans compose.yaml) : install.sh, étape 4, la tire"
+fi
+paquet=$(docker compose --profile navigateur run --rm -T navigateur python3 -c 'import importlib.metadata as m, playwright; print(m.version("playwright"))' </dev/null 2>/dev/null | tail -n 1 || true)
+controle "paquet Python de Playwright, à la version de l image" "$version" "$paquet"
+chromium=$(docker compose --profile navigateur run --rm -T navigateur python3 -c '
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+	try:
+		n = p.chromium.launch(channel="chromium", headless=True)
+	except Exception:
+		n = p.chromium.launch(headless=True)
+	print("chromium " + n.version)
+	n.close()
+' </dev/null 2>/dev/null | tail -n 1 || true)
+case "$chromium" in
+chromium\ *) ok "Chromium se lance puis se ferme : ${chromium#chromium }" ;;
+*) ko "Chromium ne se lance pas dans le conteneur « navigateur » (lu : ${chromium:-rien})" ;;
+esac
+nat=$(nft list table inet fidfh_nat 2>/dev/null || true)
+if [ -n "$nat" ] \
+	&& grep -q "ip saddr 10.253.253.0/24" <<<"$nat" \
+	&& grep -q "ip daddr $(fidfh_ip_publique)" <<<"$nat" \
+	&& grep -q "udp dport 40000-40003" <<<"$nat" \
+	&& grep -q "dnat to $(fidfh_ip sfu):40000-40003" <<<"$nat"; then
+	ok "traduction du média des navigateurs : 10.253.253.0/24 → $(fidfh_ip sfu), à l adresse publique (UDP 40000-40003, table fidfh_nat)"
+else
+	ko "table fidfh_nat absente ou règle de traduction incomplète (vm-hardening.sh, FIDFH_NAT du rôle poste)"
+fi
+controle "sous-réseau du réseau des navigateurs" "10.253.253.0/24" \
+	"$(docker network inspect --format '{{(index .IPAM.Config 0).Subnet}}' fidfh-poste_navigateurs 2>/dev/null || echo absent)"
 
 # --- Pare-feu de la VM et fichiers ---------------------------------------------------
 regles=$(nft list table inet fidfh 2>/dev/null || true)
