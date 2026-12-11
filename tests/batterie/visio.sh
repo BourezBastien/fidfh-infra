@@ -73,7 +73,7 @@ print("erreur aucun-compte-rendu")' <<<"$1"
 champ_visio() { resultat_visio "$1" | awk -v c="$2" '$1 == c { $1 = ""; sub(/^ /, ""); print; exit }'; }
 # journal_visio SORTIE : les dernières lignes du journal du scénario (« visio :
 # … »), pour dire dans un échec ce que le scénario a vu.
-journal_visio() { grep "^visio : " <<<"$1" | tail -n 3 | cut -c1-200; }
+journal_visio() { grep "^visio : " <<<"$1" | tail -n 3 | cut -c1-330; }
 
 # livree_visio : le site de la visio répond-il (plus d'erreur « site inconnu ») ?
 livree_visio() { [ "$(code_chemin "https://$(fidfh_fqdn visio)/meet/une-salle")" != 404 ]; }
