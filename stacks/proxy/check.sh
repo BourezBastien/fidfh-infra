@@ -82,11 +82,25 @@ done
 # public tel qu'il est résolu partout, par Cloudflare, jusqu'ici. C'est le seul
 # contrôle qui voie la règle « Cloudflare seul » du bon côté (vu au rodage :
 # elle comparait l'adresse du visiteur, et refusait tout le monde).
+# Ce trajet ne mène ici que si les traductions de ports de l'hôte pointent cet
+# environnement : dans l'autre, la réponse (404 du bloc fourre-tout) vient de
+# l'autre inverseur. En production non encore basculée, c'est signalé sans
+# faire échouer le rôle ; le contrôle se rejoue après la bascule
+# (bash /opt/fidfh/proxy/check.sh). En test publié, un autre code reste un
+# échec : le nom y est censé mener ici.
+avertissement() { echo "  ATTENTION  $*" >&2; }
 if [ "$(env_get TLS_MODE)" = dns-01 ]; then
 	nom=$(fidfh_fqdn id)
 	code=$(code_http "https://$nom/")
 	case "$code" in
 	2?? | 3??) ok "$nom par Cloudflare : servi (code $code)" ;;
+	404)
+		if [ "$FIDFH_ENV" = prod ]; then
+			avertissement "$nom par Cloudflare : code 404 — la réponse vient de l'autre inverseur : les traductions de ports de l'hôte ne pointent pas encore ici (la pile est en service ; le trajet réel se contrôle après la bascule, en rejouant ce check)."
+		else
+			ko "$nom par Cloudflare : code 404 (attendu : une réponse du service)"
+		fi
+		;;
 	*) ko "$nom par Cloudflare : code $code (attendu : une réponse du service)" ;;
 	esac
 fi
