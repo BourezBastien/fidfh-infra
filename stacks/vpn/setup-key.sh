@@ -37,8 +37,10 @@
 #   - réseau « fidfh-hote » : l'hôte Proxmox (SSH, console). Le pair de routage
 #     y masque les adresses : l'hôte voit la VM du VPN, qu'il admet déjà ;
 #   - politiques, des pairs (groupe « All ») vers ces trois destins, sur leurs
-#     seuls ports ; la politique « Default » de NetBird (tout pair vers tout
-#     pair, tous ports) est désactivée.
+#     seuls ports — la porte, portée par le pair de routage lui-même, à la fois
+#     comme ressource (la route) et comme pair (l'admission) ; la politique
+#     « Default » de NetBird (tout pair vers tout pair, tous ports) est
+#     désactivée.
 #
 # Le jeton personnel n'est ni affiché ni écrit. Il voyage jusqu'à l'écouteur de
 # la VM seulement (HTTP sur son adresse DMZ, sans quitter la VM).
@@ -274,13 +276,22 @@ print(json.dumps({"name": os.environ["NOM"], "description": os.environ["DESCRIPT
 
 etape "Politiques : des pairs vers la porte, le SFU interne et l hôte"
 tous="[$(printf '"%s"' "$id_tous")]"
-# Une ressource n'est distribuée à un appareil que si une politique la vise
-# nommément, comme ressource. Une règle vers le groupe des pairs de routage
-# laisse passer le trafic jusqu'à leur adresse NetBird, mais n'envoie pas la
-# route de la porte : elle seule manquait à l'appareil de test (vu au rodage ;
-# shared/management/networkmap/networkmapcompute.go, v0.85.0).
+routeurs="[$(printf '"%s"' "$id_routeurs")]"
+# La porte tient sur le pair de routage lui-même, à l'adresse interne de sa VM.
+# NetBird demande alors deux règles par protocole pour un service porté par le
+# pair de routage (documentation, « Reach services on the routing peer ») :
+#   - vers la ressource « porte » : c'est elle qui distribue la route aux
+#     appareils. Une ressource n'est distribuée que si une politique la vise
+#     nommément, comme ressource — une règle vers le seul groupe des pairs de
+#     routage laisse passer le trafic mais n'envoie pas la route (vu au rodage ;
+#     shared/management/networkmap/networkmapcompute.go, v0.85.0) ;
+#   - vers le groupe des pairs de routage : l'admission sur le pair lui-même, qui
+#     se pose dans sa chaîne d'entrée. La règle de ressource, elle, se pose dans
+#     sa chaîne de transit, avec l'adresse de la ressource pour destination : un
+#     service porté par le pair n'y est pas reçu (vu au rodage : la route était
+#     là, la porte restait muette).
 politique postes-vers-routeurs "Pairs du VPN vers la porte de la zone interne : HTTPS et DNS des noms internes" \
-	"[$(regle porte-tcp "HTTPS et DNS (TCP) des noms internes, servis par la porte (la VM du VPN)" tcp '"ports":["443","53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}"),$(regle porte-udp "DNS (UDP) des noms internes, servi par la porte" udp '"ports":["53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}")]"
+	"[$(regle porte-tcp "HTTPS et DNS (TCP) des noms internes, servis par la porte (la VM du VPN)" tcp '"ports":["443","53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}"),$(regle porte-udp "DNS (UDP) des noms internes, servi par la porte" udp '"ports":["53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}"),$(regle porte-sur-routeur-tcp "HTTPS et DNS (TCP) de la porte, reçus par le pair de routage" tcp '"ports":["443","53"]' "$tous" destinations "$routeurs"),$(regle porte-sur-routeur-udp "DNS (UDP) de la porte, reçu par le pair de routage" udp '"ports":["53"]' "$tous" destinations "$routeurs")]"
 politique postes-vers-sfu-interne "Pairs du VPN vers le média UDP du SFU de la visio interne" \
 	"[$(regle sfu-interne "Média UDP du SFU de la visio interne (VM frappe-int)" udp '"port_ranges":[{"start":40000,"end":40003}]' "$tous" destinationResource "{\"id\":\"${id_sfu}\",\"type\":\"host\"}")]"
 politique postes-vers-hote "Pairs du VPN vers l hôte Proxmox : SSH, console et proxy SPICE" \
