@@ -120,7 +120,7 @@ done
 # conduit le média des navigateurs au SFU de la visio, et le réseau des
 # navigateurs a son sous-réseau fixe — celui que vise la traduction.
 version=$(sed -n 's|^[[:space:]]*image: mcr.microsoft.com/playwright/python:v\([0-9.]*\)-.*|\1|p' compose.yaml | head -n 1)
-if [ -n "$version" ] && [ -n "$(docker image inspect -q "mcr.microsoft.com/playwright/python:v${version}-noble" 2>/dev/null)" ]; then
+if [ -n "$version" ] && [ -n "$(docker image inspect --format '{{.Id}}' "mcr.microsoft.com/playwright/python:v${version}-noble" 2>/dev/null)" ]; then
 	ok "image des navigateurs présente : Playwright ${version}"
 else
 	ko "image des navigateurs absente (ou version illisible dans compose.yaml) : install.sh, étape 4, la tire"
@@ -146,7 +146,7 @@ if [ -n "$nat" ] \
 	&& grep -q "ip saddr 10.253.253.0/24" <<<"$nat" \
 	&& grep -q "ip daddr $(fidfh_ip_publique)" <<<"$nat" \
 	&& grep -q "udp dport 40000-40003" <<<"$nat" \
-	&& grep -q "dnat to $(fidfh_ip sfu):40000-40003" <<<"$nat"; then
+	&& grep -q "dnat.*to $(fidfh_ip sfu):40000-40003" <<<"$nat"; then
 	ok "traduction du média des navigateurs : 10.253.253.0/24 → $(fidfh_ip sfu), à l adresse publique (UDP 40000-40003, table fidfh_nat)"
 else
 	ko "table fidfh_nat absente ou règle de traduction incomplète (vm-hardening.sh, FIDFH_NAT du rôle poste)"
