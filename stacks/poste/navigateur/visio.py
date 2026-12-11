@@ -48,6 +48,8 @@ DEMANDE = "[data-testid^='join-request-']"
 CREER = "/api/v2/method/suite.meet.api.meeting.create"
 ACCES = "/api/v2/method/suite.meet.api.meeting.check_meeting_access"
 INVITE = "/api/v2/method/suite.meet.api.meeting.join_meeting_as_guest"
+# Jeton anti-falsification du bureau, gardé à la connexion (connecter).
+JETON_CSRF = ""
 
 # Chromium : caméra et microphone factices, lecture automatique. La dernière
 # option lève le contrôle « Local Network Access » (Chromium 142) : ce
@@ -121,7 +123,11 @@ def contexte(navigateur):
 
 def connecter(page, site, utilisateur, mot_de_passe):
 	"""Ouvre une session : la page demandée renvoie vers le fournisseur
-	d'identité, où le formulaire est rempli une fois."""
+	d'identité, où le formulaire est rempli une fois. Au retour, le jeton
+	anti-falsification du bureau est gardé de côté (JETON_CSRF) : les pages de
+	la salle (SPA) n'en portent pas, et certaines méthodes de l'hôte s'y
+	émettent."""
+	global JETON_CSRF
 	hote = urlsplit(site).netloc
 	page.goto(site + "/app", wait_until="domcontentloaded", timeout=60000)
 	page.wait_for_url(lambda u: "/realms/" in urlsplit(u).path, timeout=60000)
@@ -133,16 +139,19 @@ def connecter(page, site, utilisateur, mot_de_passe):
 		timeout=60000,
 	)
 	page.wait_for_load_state("domcontentloaded")
+	JETON_CSRF = page.evaluate("() => (window.frappe && (window.frappe.csrf_token || (window.frappe.boot && window.frappe.boot.csrf_token))) || ''")
 
 
 def api(page, chemin, corps=None, methode=None):
 	"""Un appel à l'API du site, avec la session et le jeton anti-falsification
 	de la page — Frappe l'écrit dans ses pages (« frappe.csrf_token ») ou dans
-	ses informations de démarrage. Rend le code HTTP et le corps (tronqué)."""
+	ses informations de démarrage. La page de la salle (SPA) n'en porte pas :
+	celui du bureau de la connexion (JETON_CSRF) prend le relais. Rend le code
+	HTTP et le corps (tronqué)."""
 	return page.evaluate(
-		"""async ({chemin, corps, methode}) => {
+		"""async ({chemin, corps, methode, jeton}) => {
 			const f = window.frappe || {};
-			const csrf = f.csrf_token || (f.boot && f.boot.csrf_token) || '';
+			const csrf = f.csrf_token || (f.boot && f.boot.csrf_token) || jeton || '';
 			const r = await fetch(chemin, {
 				method: methode || (corps === null ? 'GET' : 'POST'),
 				headers: {'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': csrf, 'Accept': 'application/json'},
@@ -152,7 +161,7 @@ def api(page, chemin, corps=None, methode=None):
 			});
 			return {code: r.status, corps: (await r.text()).slice(0, 2000)};
 		}""",
-		{"chemin": chemin, "corps": corps, "methode": methode},
+		{"chemin": chemin, "corps": corps, "methode": methode, "jeton": JETON_CSRF},
 	)
 
 
@@ -411,8 +420,17 @@ def scenario_visiteur(a, _mdp):
 			page.wait_for_url(lambda u: "/realms/" in urlsplit(u).path, timeout=45000)
 			compte["renvoie"] = True
 		except Exception as erreur:  # noqa: BLE001 - le compte rendu dit où
-			compte["renvoie"] = "/realms/" in urlsplit(page.url).path
-			journal("lien d une salle inconnue : %s" % str(erreur)[:160])
+			# Sans renvoi : une page d'erreur claire (salle inexistante),
+			# sans moyen d'entrer, vaut renvoi ; une salle rejouable par un
+			# visiteur est un défaut.
+			visible = re.sub(r"\s+", " ", page.evaluate("() => document.body.innerText"))
+			expli = re.search(r"not found|does not exist|introuvable|n'existe pas", visible, re.I)
+			rejouable = page.get_by_placeholder("John Doe").count() > 0
+			compte["renvoie"] = bool(expli) and not rejouable
+			journal(
+				"lien d une salle inconnue : %s ; page « %s »"
+				% (str(erreur)[:120], visible[:140])
+			)
 		v.close()
 	finally:
 		rendu(**compte)
