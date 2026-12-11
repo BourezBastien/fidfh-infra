@@ -385,7 +385,9 @@ def scenario_salle_attente(a, mdp):
 		page_second.get_by_text(REFUSE_PAR_HOTE, exact=False).first.wait_for(state="visible", timeout=45000)
 		compte["refusee"] = True
 		second.close()
-		# Le bannissement est celui de l'hôte, sur le document de la salle.
+		# Le bannissement est celui de l'hôte, sur le document de la salle : la
+		# méthode s'émet du bureau, où le jeton anti-falsification est porté.
+		page.goto(a.site + "/app", wait_until="domcontentloaded", timeout=60000)
 		reponse = methode_salle(page, salle, "ban_guest", {"guest_id": identifiant})
 		journal("bannissement : code %s, corps %s" % (reponse["code"], reponse["corps"][:160]))
 		page_premier.goto("%s/meet/%s" % (a.site, salle), wait_until="domcontentloaded", timeout=60000)
