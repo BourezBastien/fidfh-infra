@@ -85,6 +85,7 @@ connexion sans navigateur.
 | `dns/` | enregistrements et réglages de la zone `fidfh.org` (Cloudflare) |
 | `tests/` | ce que la CI vérifie (`tests/README.md`) |
 | `docs/decisions.md` | chaque réglage vérifié, sa source, et ce que le rodage réel a montré |
+| `docs/production.md` | la mise en production : l'ordre, les durées, et les cinq gestes de fin de l'administrateur |
 
 ## Vérifier avant de pousser
 
