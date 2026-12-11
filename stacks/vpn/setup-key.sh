@@ -37,10 +37,11 @@
 #   - réseau « fidfh-hote » : l'hôte Proxmox (SSH, console). Le pair de routage
 #     y masque les adresses : l'hôte voit la VM du VPN, qu'il admet déjà ;
 #   - politiques, des pairs (groupe « All ») vers ces trois destins, sur leurs
-#     seuls ports — la porte, portée par le pair de routage lui-même, à la fois
-#     comme ressource (la route) et comme pair (l'admission) ; la politique
-#     « Default » de NetBird (tout pair vers tout pair, tous ports) est
-#     désactivée.
+#     seuls ports — une politique par règle (le service de gestion n'en garde
+#     qu'une par politique) ; la porte, portée par le pair de routage lui-même,
+#     à la fois comme ressource (la route) et comme pair (l'admission) ; la
+#     politique « Default » de NetBird (tout pair vers tout pair, tous ports)
+#     est désactivée.
 #
 # Le jeton personnel n'est ni affiché ni écrit. Il voyage jusqu'à l'écouteur de
 # la VM seulement (HTTP sur son adresse DMZ, sans quitter la VM).
@@ -246,37 +247,54 @@ regle() {
 	printf '{"name":"%s","description":"%s","enabled":true,"action":"accept","bidirectional":false,"protocol":"%s"%s,"sources":%s,"%s":%s}' \
 		"$1" "$2" "$3" "${4:+,$4}" "$5" "$6" "$7"
 }
-# politique NOM DESCRIPTION RÈGLES : la politique NOM (activée) porte exactement
-# les règles RÈGLES (une liste JSON). Une règle qui porte le nom d'une règle
-# existante garde son identifiant : elle est mise à jour, non recréée, et une
-# politique déjà conforme n'est pas réécrite.
+# politique RÈGLE : la politique qui porte cette règle, une politique par règle,
+# du nom et de la description de sa règle. Le service de gestion ne garde qu'une
+# règle par politique : celles qu'une même requête apporte reçoivent toutes
+# l'identifiant de la politique, et une seule survit (management/server/policy.go,
+# validatePolicy, et son « TODO: Refactor to support multiple rules per policy »,
+# v0.85.0 ; vu au rodage : quatre règles envoyées, une seule gardée — et déjà
+# deux, au passage d'avant). La règle en place garde son identifiant ; une
+# politique égale à celle en place n'est pas réécrite (SavePolicy).
 politique() {
-	local regles corps
+	local regle=$1 nom description id id_regle corps
+	nom=$(champ name <<<"$regle") || die "règle sans nom"
+	description=$(champ description <<<"$regle") || true
 	lire_api GET /policies
-	ID=$(id_par_nom "$1" <<< "$RETOUR") || die "réponse illisible de l API (policies)"
-	if [ -z "$ID" ]; then
-		corps="{\"name\":\"$1\",\"description\":\"$2\",\"enabled\":true,\"rules\":$3}"
-		lire_api POST /policies "$corps"
-		ok "politique « $1 » créée"
-	else
-		lire_api GET "/policies/${ID}"
-		corps=$(NOM="$1" DESCRIPTION="$2" python3 -c '
-import json, os, sys
-existants = {r["name"]: r.get("id", "") for r in json.load(sys.stdin).get("rules", [])}
-regles = json.loads(sys.argv[1])
-for r in regles:
-	if r["name"] in existants:
-		r["id"] = existants[r["name"]]
-print(json.dumps({"name": os.environ["NOM"], "description": os.environ["DESCRIPTION"], "enabled": True, "rules": regles}, ensure_ascii=False))
-' "$3" <<< "$RETOUR") || die "réponse illisible de l API (policies)"
-		lire_api PUT "/policies/${ID}" "$corps"
-		ok "politique « $1 » remise aux règles attendues"
+	id=$(id_par_nom "$nom" <<< "$RETOUR") || die "réponse illisible de l API (policies)"
+	if [ -n "$id" ]; then
+		lire_api GET "/policies/${id}"
+		id_regle=$(python3 -c 'import json, sys; r = json.load(sys.stdin).get("rules") or []; print(r[0].get("id", "") if len(r) == 1 else "")' <<< "$RETOUR") ||
+			die "réponse illisible de l API (policies)"
+		[ -z "$id_regle" ] || regle=$(python3 -c 'import json, sys; r = json.loads(sys.argv[1]); r["id"] = sys.argv[2]; print(json.dumps(r, ensure_ascii=False))' "$regle" "$id_regle")
 	fi
+	corps="{\"name\":\"${nom}\",\"description\":\"${description}\",\"enabled\":true,\"rules\":[${regle}]}"
+	if [ -z "$id" ]; then
+		lire_api POST /policies "$corps"
+		ok "politique « ${nom} » créée"
+	else
+		lire_api PUT "/policies/${id}" "$corps"
+		ok "politique « ${nom} » remise à sa règle attendue"
+	fi
+}
+# politique_absente NOM : une politique d'un réglage antérieur est supprimée,
+# si elle existe (rien sinon).
+politique_absente() {
+	local id
+	lire_api GET /policies
+	id=$(id_par_nom "$1" <<< "$RETOUR") || die "réponse illisible de l API (policies)"
+	[ -n "$id" ] || return 0
+	lire_api DELETE "/policies/${id}"
+	echo "  politique « $1 » d'avant : supprimée"
 }
 
 etape "Politiques : des pairs vers la porte, le SFU interne et l hôte"
 tous="[$(printf '"%s"' "$id_tous")]"
 routeurs="[$(printf '"%s"' "$id_routeurs")]"
+# D'un temps où plusieurs règles étaient tenues en une seule politique : une
+# seule y survivait.
+for ancienne in postes-vers-routeurs postes-vers-sfu-interne postes-vers-hote; do
+	politique_absente "$ancienne"
+done
 # La porte tient sur le pair de routage lui-même, à l'adresse interne de sa VM.
 # NetBird demande alors deux règles par protocole pour un service porté par le
 # pair de routage (documentation, « Reach services on the routing peer ») :
@@ -290,12 +308,12 @@ routeurs="[$(printf '"%s"' "$id_routeurs")]"
 #     sa chaîne de transit, avec l'adresse de la ressource pour destination : un
 #     service porté par le pair n'y est pas reçu (vu au rodage : la route était
 #     là, la porte restait muette).
-politique postes-vers-routeurs "Pairs du VPN vers la porte de la zone interne : HTTPS et DNS des noms internes" \
-	"[$(regle porte-tcp "HTTPS et DNS (TCP) des noms internes, servis par la porte (la VM du VPN)" tcp '"ports":["443","53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}"),$(regle porte-udp "DNS (UDP) des noms internes, servi par la porte" udp '"ports":["53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}"),$(regle porte-sur-routeur-tcp "HTTPS et DNS (TCP) de la porte, reçus par le pair de routage" tcp '"ports":["443","53"]' "$tous" destinations "$routeurs"),$(regle porte-sur-routeur-udp "DNS (UDP) de la porte, reçu par le pair de routage" udp '"ports":["53"]' "$tous" destinations "$routeurs")]"
-politique postes-vers-sfu-interne "Pairs du VPN vers le média UDP du SFU de la visio interne" \
-	"[$(regle sfu-interne "Média UDP du SFU de la visio interne (VM frappe-int)" udp '"port_ranges":[{"start":40000,"end":40003}]' "$tous" destinationResource "{\"id\":\"${id_sfu}\",\"type\":\"host\"}")]"
-politique postes-vers-hote "Pairs du VPN vers l hôte Proxmox : SSH, console et proxy SPICE" \
-	"[$(regle hote "SSH (22), console (8006) et proxy SPICE (3128) de l hôte Proxmox" tcp '"ports":["22","8006","3128"]' "$tous" destinationResource "{\"id\":\"${id_hote_ressource}\",\"type\":\"host\"}")]"
+politique "$(regle porte-tcp "HTTPS et DNS (TCP) des noms internes, servis par la porte (la VM du VPN) : la route vers elle" tcp '"ports":["443","53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}")"
+politique "$(regle porte-udp "DNS (UDP) des noms internes, servi par la porte (la VM du VPN) : la route vers elle" udp '"ports":["53"]' "$tous" destinationResource "{\"id\":\"${id_porte}\",\"type\":\"host\"}")"
+politique "$(regle porte-sur-routeur-tcp "HTTPS et DNS (TCP) de la porte : reçus par le pair de routage lui-même" tcp '"ports":["443","53"]' "$tous" destinations "$routeurs")"
+politique "$(regle porte-sur-routeur-udp "DNS (UDP) de la porte : reçu par le pair de routage lui-même" udp '"ports":["53"]' "$tous" destinations "$routeurs")"
+politique "$(regle sfu-interne "Média UDP du SFU de la visio interne (VM frappe-int)" udp '"port_ranges":[{"start":40000,"end":40003}]' "$tous" destinationResource "{\"id\":\"${id_sfu}\",\"type\":\"host\"}")"
+politique "$(regle hote "SSH (22), console (8006) et proxy SPICE (3128) de l hôte Proxmox" tcp '"ports":["22","8006","3128"]' "$tous" destinationResource "{\"id\":\"${id_hote_ressource}\",\"type\":\"host\"}")"
 
 # La politique « Default » de NetBird laisse tout pair joindre tout pair, tous
 # ports confondus : un appareil inscrit rejoindrait les autres appareils, et le

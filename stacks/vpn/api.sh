@@ -21,14 +21,16 @@
 #   PUT            /api/networks/{id}/resources/{id}
 #   GET, POST      /api/networks/{id}/routers         {peer | peer_groups, metric, masquerade, enabled}
 #   PUT            /api/networks/{id}/routers/{id}
-#   GET, POST      /api/policies ; PUT /api/policies/{id}
+#   GET, POST      /api/policies ; PUT, DELETE /api/policies/{id}
 #                  {name, description, enabled, rules:[{name, description?, enabled, action,
 #                   bidirectional, protocol, ports | port_ranges, sources:[identifiants],
 #                   destinations:[identifiants] | destinationResource:{id, type}}]}
-#                  Une règle qui porte l'identifiant d'une règle existante la met à
-#                  jour ; celles que la liste ne nomme plus sont retirées ; une
-#                  politique égale à celle en place n'est pas réécrite (policy.go,
-#                  SavePolicy).
+#                  Une politique, une règle : celles qu'une requête apporte sans
+#                  identifiant reçoivent toutes celui de la politique, et une
+#                  seule survit (policy.go, validatePolicy, v0.85.0 ; vu au
+#                  rodage). La règle en place garde son identifiant ; une
+#                  politique égale à celle en place n'est pas réécrite
+#                  (policy.go, SavePolicy).
 #   DELETE         /api/peers/{id}
 
 [ -f .env ] || die ".env absent : lancer d'abord install.sh"
