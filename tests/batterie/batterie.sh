@@ -513,11 +513,17 @@ echo "$valide $avant $parefeu $apres"; true')
 	ma_ip=$(curl -s -m 10 https://api.ipify.org || true)
 	[[ ${ma_ip:-} =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echec S9 "bouncers et décisions corrects sur les 9 VM ; adresse publique de l hôte inconnue : le scan venu d Internet n est pas éprouvé"; return; }
 	alertes_avant=$(dans_vm_args "$(fidfh_ip proxy)" "$ma_ip" 2>/dev/null <<'COMTE'
-cscli alerts list -o json 2>/dev/null | python3 -c 'import json, sys; print(sum(1 for a in json.load(sys.stdin) if (a.get("source") or {}).get("value") == sys.argv[1]))' "$1"
+cscli alerts list -o json 2>/dev/null | python3 -c 'import json, sys; print(sum(1 for a in json.load(sys.stdin) if (a.get("source") or {}).get("value") == sys.argv[1] and not a.get("simulated")))' "$1"
 COMTE
 )
-	for p in /.env /.git/config /wp-config.php /phpmyadmin/ /admin/config.php /backup.sql /config.json /.aws/credentials; do
-		curl -s -o /dev/null -m 15 "https://$(fidfh_fqdn id)$p" || true
+	# Des chemins neufs à chaque passage : un seau de CrowdSec compte des chemins
+	# distincts — les mêmes, rejoués, ne le font déborder une seconde fois (vu
+	# au rodage : deuxième scan identique, aucune alerte). Ils passent par
+	# « /admin » : deux scénarios au moins les reconnaissent (sonde de pages
+	# absentes, recherche d'interface d'administration).
+	alea=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+	for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+		curl -s -o /dev/null -m 15 "https://$(fidfh_fqdn id)/admin/fidfh-essai-$alea-$i" || true
 	done
 	refuse=000
 	n=0
