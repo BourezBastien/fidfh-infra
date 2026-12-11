@@ -328,10 +328,14 @@ def scenario_conference(a, mdp):
 		tuile.wait_for(state="visible", timeout=45000)
 		compte["hote_voit_invite"] = video_recue(tuile)
 		journal("vidéo de l invité chez l hôte : %s" % compte["hote_voit_invite"])
+		if not compte["hote_voit_invite"]:
+			journal("connexions de l hôte : %s" % json.dumps(statistiques(page), ensure_ascii=False)[:280])
 		l_autre = page_invite.locator(TUILE).filter(has_not_text=a.invite)
 		l_autre.first.wait_for(state="visible", timeout=45000)
 		compte["invite_voit_hote"] = video_recue(l_autre.first)
 		journal("vidéo de l hôte chez l invité : %s" % compte["invite_voit_hote"])
+		if not compte["invite_voit_hote"]:
+			journal("connexions de l invité : %s" % json.dumps(statistiques(page_invite), ensure_ascii=False)[:280])
 		invite.close()
 	finally:
 		if salle:
@@ -432,6 +436,8 @@ def scenario_interne(a, mdp):
 			time.sleep(1)
 		compte["media_vers_sfu"] = part_vers_sfu(page)
 		journal("média de l hôte vers le serveur de flux interne : %s" % compte["media_vers_sfu"])
+		if not compte["media_vers_sfu"]:
+			journal("connexions de l hôte : %s" % json.dumps(statistiques(page), ensure_ascii=False)[:280])
 		v = contexte(navigateur)
 		page_v = v.new_page()
 		page_v.goto(a.site + "/api/method/ping", wait_until="domcontentloaded", timeout=60000)
