@@ -71,10 +71,17 @@ ok "clé de mise en route rangée dans .env (0600, non affichée)"
 mkdir -p conf
 printf '127.0.0.1 localhost\n::1 localhost\n%s %s\n' "$(env_get DMZ_PROXY_IP)" "$NETBIRD_DOMAIN" > conf/hosts
 # Le client a besoin du périphérique tun et partage avec le démon Docker le
-# verrou d'iptables.
+# verrou d'iptables. Ce verrou vit sur tmpfs : au démarrage de la VM, Docker
+# relance le conteneur avant qu'il n'existe — et le crée en répertoire, ce qui
+# casse son montage pour de bon (vu au rodage le 2026-12-11 : conteneur sorti
+# en 127 après un redémarrage). Le fichier est donc exigé avant Docker
+# (tmpfiles, joué par sysinit, dont Docker dépend), et réparé ici s'il a déjà
+# été créé autrement qu'en fichier.
 modprobe tun 2>/dev/null || true
 echo tun > /etc/modules-load.d/fidfh-tun.conf
-[ -e /run/xtables.lock ] || : > /run/xtables.lock
+[ -f /run/xtables.lock ] || { rm -rf /run/xtables.lock; : > /run/xtables.lock; }
+printf 'f /run/xtables.lock 0600 root root -\n' > /etc/tmpfiles.d/fidfh-xtables.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/fidfh-xtables.conf
 ok "fichier hosts du conteneur écrit : ${NETBIRD_DOMAIN} → $(env_get DMZ_PROXY_IP) (le proxy de la DMZ)"
 
 # --- 3. Conteneur -----------------------------------------------------------------
