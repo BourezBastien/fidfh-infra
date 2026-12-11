@@ -231,11 +231,12 @@ ok "porte, SFU interne et hôte : distribués à tous les pairs, routés par « 
 
 # --- Politiques ------------------------------------------------------------------
 # regle NOM DESCRIPTION PROTOCOLE PORTS SOURCES CHAMP DESTINATION : une règle
-# « accept », dans le sens SOURCES → DESTINATION. PORTS : vide (tous), ou
-# « ports:[…] », ou « port_ranges:[…] » ; SOURCES et DESTINATION : des listes
-# JSON déjà écrites (des identifiants de groupes pour SOURCES ; des groupes
-# sous « destinations », ou « {"id":…,"type":"host"} » sous
-# « destinationResource ») ; CHAMP nomme le champ de la destination.
+# « accept », dans le sens SOURCES → DESTINATION. PORTS : vide (tous les
+# ports), ou une paire JSON complète — « "ports":[…] » ou « "port_ranges":[…] »
+# ; SOURCES et DESTINATION : des listes JSON déjà écrites (des identifiants de
+# groupes pour SOURCES ; des groupes sous « destinations », ou
+# « {"id":…,"type":"host"} » sous « destinationResource ») ; CHAMP nomme le
+# champ de la destination.
 regle() {
 	printf '{"name":"%s","description":"%s","enabled":true,"action":"accept","bidirectional":false,"protocol":"%s"%s,"sources":%s,"%s":%s}' \
 		"$1" "$2" "$3" "${4:+,$4}" "$5" "$6" "$7"
@@ -270,12 +271,13 @@ print(json.dumps({"name": os.environ["NOM"], "description": os.environ["DESCRIPT
 
 etape "Politiques : des pairs vers le routeur, le SFU interne et l hôte"
 tous="[$(printf '"%s"' "$id_tous")]"
+routeurs="[$(printf '"%s"' "$id_routeurs")]"
 politique postes-vers-routeurs "Pairs du VPN vers le pair de routage : HTTPS et DNS des noms internes" \
-	"[$(regle porte-tcp "HTTPS et DNS (TCP) des noms internes, servis par le routeur" tcp 'ports:["443","53"]' "$tous" destinations "[$(printf '"%s"' "$id_routeurs")]"),$(regle porte-udp "DNS (UDP) des noms internes, servis par le routeur" udp 'ports:["53"]' "$tous" destinations "[$(printf '"%s"' "$id_routeurs")]")]"
+	"[$(regle porte-tcp "HTTPS et DNS (TCP) des noms internes, servis par le routeur" tcp '"ports":["443","53"]' "$tous" destinations "$routeurs"),$(regle porte-udp "DNS (UDP) des noms internes, servis par le routeur" udp '"ports":["53"]' "$tous" destinations "$routeurs")]"
 politique postes-vers-sfu-interne "Pairs du VPN vers le média UDP du SFU de la visio interne" \
-	"[$(regle sfu-interne "Média UDP du SFU de la visio interne (VM frappe-int)" udp 'port_ranges:[{"start":40000,"end":40003}]' "$tous" destinationResource "{\"id\":\"${id_sfu}\",\"type\":\"host\"}")]"
+	"[$(regle sfu-interne "Média UDP du SFU de la visio interne (VM frappe-int)" udp '"port_ranges":[{"start":40000,"end":40003}]' "$tous" destinationResource "{\"id\":\"${id_sfu}\",\"type\":\"host\"}")]"
 politique postes-vers-hote "Pairs du VPN vers l hôte Proxmox : SSH, console et proxy SPICE" \
-	"[$(regle hote "SSH (22), console (8006) et proxy SPICE (3128) de l hôte Proxmox" tcp 'ports:["22","8006","3128"]' "$tous" destinationResource "{\"id\":\"${id_hote_ressource}\",\"type\":\"host\"}")]"
+	"[$(regle hote "SSH (22), console (8006) et proxy SPICE (3128) de l hôte Proxmox" tcp '"ports":["22","8006","3128"]' "$tous" destinationResource "{\"id\":\"${id_hote_ressource}\",\"type\":\"host\"}")]"
 
 # La politique « Default » de NetBird laisse tout pair joindre tout pair, tous
 # ports confondus : un appareil inscrit rejoindrait les autres appareils, et le

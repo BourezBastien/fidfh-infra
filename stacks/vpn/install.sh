@@ -309,7 +309,9 @@ if [ -n "$(env_get NETBIRD_ROUTEUR_KEY)" ]; then
 	until routeur_pret; do
 		n=$((n + 1))
 		if [ "$n" -ge 24 ]; then
-			docker compose logs --tail 30 routeur >&2 || true
+			# Le journal du routeur ne montre jamais la clé de mise en route.
+			docker compose logs --tail 30 routeur 2>&1 |
+				sed "s|$(env_get NETBIRD_ROUTEUR_KEY)|<clé>|g" >&2 || true
 			die "le pair de routage n est pas connecté après 120 s (docker compose logs routeur)"
 		fi
 		sleep 5

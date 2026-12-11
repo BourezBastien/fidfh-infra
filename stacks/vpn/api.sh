@@ -76,14 +76,18 @@ champ() {
 }
 
 # id_par_nom NOM : dans le JSON lu sur l entrée (une liste d objets, ou un
-# seul), l identifiant de l objet portant ce nom ; rien s il n y est pas.
+# seul), l identifiant de l objet portant ce nom ; rien s il n y est pas. Une
+# collection vide vient en « null » (vu au rodage : les ressources d un réseau
+# tout neuf) : elle se lit « aucun objet », comme une liste vide.
 id_par_nom() {
 	python3 -c '
 import json, sys
 try:
 	objets = json.load(sys.stdin)
 except ValueError:
-	sys.exit(3)
+	objets = None
+if not objets:
+	sys.exit(0)
 if isinstance(objets, dict):
 	objets = [objets]
 for objet in objets:
