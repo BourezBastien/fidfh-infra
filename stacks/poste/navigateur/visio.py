@@ -184,8 +184,13 @@ def creer_salle(page, type_, invites):
 	return salle
 
 
-def supprimer_salle(page, salle):
+def supprimer_salle(a, page, salle):
 	try:
+		# La suppression s'émet du bureau, où le jeton anti-falsification est
+		# porté : les pages de la salle (SPA) n'en portent pas, et la requête
+		# partait sinon sans jeton (vu au rodage : les salles d'essai
+		# restaient sur le site).
+		page.goto(a.site + "/app", wait_until="domcontentloaded", timeout=60000)
 		api(page, "/api/v2/document/Meet%20Room/" + quote(salle, safe=""), methode="DELETE")
 	except Exception as erreur:  # noqa: BLE001 - le compte rendu prime
 		journal("salle %s non supprimée : %s" % (salle, str(erreur)[:120]))
@@ -315,7 +320,7 @@ def scenario_creer(a, mdp):
 		page.goto("%s/meet/%s" % (a.site, salle), wait_until="domcontentloaded", timeout=60000)
 		apercu = attendre_texte(page, APERCU, 30)
 		rendu(salle=salle, lien="/meet/" + salle, apercu=apercu)
-		supprimer_salle(page, salle)
+		supprimer_salle(a, page, salle)
 	finally:
 		navigateur.close()
 
@@ -350,7 +355,7 @@ def scenario_conference(a, mdp):
 		invite.close()
 	finally:
 		if salle:
-			supprimer_salle(page, salle)
+			supprimer_salle(a, page, salle)
 		rendu(**compte)
 		navigateur.close()
 
@@ -400,7 +405,7 @@ def scenario_salle_attente(a, mdp):
 		premier.close()
 	finally:
 		if salle:
-			supprimer_salle(page, salle)
+			supprimer_salle(a, page, salle)
 		rendu(**compte)
 		navigateur.close()
 
@@ -500,7 +505,7 @@ def scenario_interne(a, mdp):
 		compte["erreur"] = sans(mdp, erreur)[:300]
 	finally:
 		if salle:
-			supprimer_salle(page, salle)
+			supprimer_salle(a, page, salle)
 		rendu(**compte)
 		navigateur.close()
 
