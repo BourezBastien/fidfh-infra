@@ -145,6 +145,9 @@ services:
       # Utilisateur de test : seulement quand FIDFH_ENV vaut test.
       TEST_ALICE_EMAIL: ${TEST_ALICE_EMAIL:-}
       TEST_ALICE_PASSWORD: ${TEST_ALICE_PASSWORD:-}
+      # Compte d'amorçage : seulement en production (les deux vides en test).
+      KEYCLOAK_AMORCAGE_USERNAME: ${KEYCLOAK_AMORCAGE_USERNAME:-}
+      KEYCLOAK_AMORCAGE_PASSWORD: ${KEYCLOAK_AMORCAGE_PASSWORD:-}
     volumes:
       - ./configure-realm.sh:/travail/configure-realm.sh:ro
     depends_on:

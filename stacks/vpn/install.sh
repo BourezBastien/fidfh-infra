@@ -221,7 +221,16 @@ done
 [ -n "$(env_get NETBIRD_DATASTORE_KEY)" ] ||
 	env_set NETBIRD_DATASTORE_KEY "$(openssl rand -base64 32)"
 [ -n "$(env_get KEYCLOAK_ADMIN_USERNAME)" ] || env_set KEYCLOAK_ADMIN_USERNAME admin
-if [ "$FIDFH_ENV" = "test" ]; then env_secret TEST_ALICE_PASSWORD; fi
+if [ "$FIDFH_ENV" = "test" ]; then
+	env_secret TEST_ALICE_PASSWORD
+else
+	# En production, personne ne peut encore se connecter : le compte d'amorçage
+	# du realm interne — c'est lui qui fera la première connexion au tableau de
+	# bord NetBird, qui crée alors le domaine et en fait l'administrateur. Son
+	# mot de passe, tiré ici, est repris par la feuille des identifiants.
+	env_set KEYCLOAK_AMORCAGE_USERNAME bastien
+	env_secret KEYCLOAK_AMORCAGE_PASSWORD
+fi
 ok "secrets présents dans .env (non affichés)"
 
 # Le service de gestion annonce aux pairs, depuis son fichier de configuration,

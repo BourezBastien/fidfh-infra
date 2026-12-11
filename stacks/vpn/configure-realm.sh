@@ -40,6 +40,12 @@
 #                             secrets des clients correspondants  obligatoires, secrets
 #   SSO_INTERNE_NETBIRD       secret du client netbird_backend    obligatoire, secret
 #   TEST_ALICE_EMAIL, TEST_ALICE_PASSWORD                        environnement de test
+#   KEYCLOAK_AMORCAGE_USERNAME   si non vide : compte d'amorçage de la production
+#                                (créé au premier passage seul, mot de passe à
+#                                changer à la première connexion, groupes
+#                                formations et supervision ; les mises à jour ne
+#                                le retouchent pas)
+#   KEYCLOAK_AMORCAGE_PASSWORD   son mot de passe (secret)
 #
 # Le script n'affiche aucun secret. Le fichier de session, qui contient un
 # jeton d'administration, est effacé à la fin.
@@ -282,6 +288,34 @@ if [ "${FIDFH_ENV:-}" = "test" ]; then
 			-s "realm=$KEYCLOAK_REALM" -s "userId=$alice" -s "groupId=$groupe" -n
 	done
 	echo "  groupes : formations, supervision"
+fi
+
+# --- compte d'amorçage (production) ------------------------------------------
+# Sans lui, personne ne peut se connecter : les applications internes n'ont que
+# la connexion par Keycloak, le tableau de bord NetBird aussi — et c'est la
+# première connexion à celui-ci qui crée le domaine NetBird et en fait
+# l'administrateur. Créé au premier passage seul : une mise à jour qui
+# reposerait le mot de passe rendrait la valeur du .env fausse, ou reposerait un
+# mot de passe déjà changé. Sans adresse e-mail : l'administrateur se créera son
+# vrai compte (avec adresse) ensuite, dans la console Keycloak Public ou Interne
+# (par le VPN). La voie de secours reste l'administrateur du realm master.
+if [ -n "${KEYCLOAK_AMORCAGE_USERNAME:-}" ]; then
+	[ -n "${KEYCLOAK_AMORCAGE_PASSWORD:-}" ] || die "KEYCLOAK_AMORCAGE_PASSWORD requis pour $KEYCLOAK_AMORCAGE_USERNAME"
+	if [ -z "$(uuid_ou_vide users -r "$KEYCLOAK_REALM" -q "username=$KEYCLOAK_AMORCAGE_USERNAME" -q "exact=true" --fields id)" ]; then
+		kc create users -r "$KEYCLOAK_REALM" \
+			-s "username=$KEYCLOAK_AMORCAGE_USERNAME" \
+			-s enabled=true \
+			-s firstName=Bastien -s lastName=Fidfh
+		[ -n "$(uuid_ou_vide users -r "$KEYCLOAK_REALM" -q "username=$KEYCLOAK_AMORCAGE_USERNAME" -q "exact=true" --fields id)" ] ||
+			die "compte $KEYCLOAK_AMORCAGE_USERNAME introuvable après sa création"
+		echo "compte d'amorçage $KEYCLOAK_AMORCAGE_USERNAME : créé"
+		# « --temporary » : le mot de passe se change à la première connexion.
+		kc set-password -r "$KEYCLOAK_REALM" --username "$KEYCLOAK_AMORCAGE_USERNAME" \
+			--new-password "$KEYCLOAK_AMORCAGE_PASSWORD" --temporary
+		echo "  mot de passe posé (à changer à la première connexion)"
+	else
+		echo "compte d'amorçage $KEYCLOAK_AMORCAGE_USERNAME : existe (ni mot de passe ni groupes retouchés)"
+	fi
 fi
 
 # --- contrôle ----------------------------------------------------------------
