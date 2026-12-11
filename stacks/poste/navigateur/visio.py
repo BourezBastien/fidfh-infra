@@ -391,6 +391,9 @@ def scenario_salle_attente(a, mdp):
 		reponse = methode_salle(page, salle, "ban_guest", {"guest_id": identifiant})
 		journal("bannissement : code %s, corps %s" % (reponse["code"], reponse["corps"][:160]))
 		page_premier.goto("%s/meet/%s" % (a.site, salle), wait_until="domcontentloaded", timeout=60000)
+		# Le banni tente de nouveau d'entrer : sa session close est refusée et
+		# le frontal lui répond qu'il ne peut plus joindre cette réunion.
+		entrer_invité(page_premier, a.site, salle, a.invite)
 		compte["banni"] = attendre_texte(page_premier, BANNI, 45)
 		if not compte["banni"]:
 			journal("page du banni : %s" % re.sub(r"\s+", " ", page_premier.evaluate("() => document.body.innerText"))[:200])
