@@ -381,6 +381,8 @@ def scenario_salle_attente(a, mdp):
 		journal("bannissement : code %s" % reponse["code"])
 		page_premier.goto("%s/meet/%s" % (a.site, salle), wait_until="domcontentloaded", timeout=60000)
 		compte["banni"] = attendre_texte(page_premier, BANNI, 45)
+		if not compte["banni"]:
+			journal("page du banni : %s" % re.sub(r"\s+", " ", page_premier.evaluate("() => document.body.innerText"))[:200])
 		premier.close()
 	finally:
 		if salle:
