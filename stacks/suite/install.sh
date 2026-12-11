@@ -40,6 +40,8 @@ else
 fi
 # Port publié de ce banc ; dans le conteneur, nginx garde son 8080.
 PORT=8090
+# Le Python du banc, seul à connaître les applications installées (editable).
+PY=/home/frappe/frappe-bench/env/bin/python
 
 etape "Pile Suite ($FIDFH_ROLE) : fichiers Compose de la pile Frappe"
 for fichier in compose.yaml compose.caddy.yaml; do
@@ -139,10 +141,13 @@ done
 wait_healthy 180 >/dev/null || { docker compose ps --all >&2; die "des conteneurs de la pile ne tournent pas"; }
 echo "  pile levée"
 # Suite importe frappe.storage : le module est là, ou ce n'est pas la bonne
-# image (l'image de la branche stable, par exemple).
-docker compose exec -T backend python -c 'import frappe.storage.url' >/dev/null 2>&1 ||
+# image (l'image de la branche stable, par exemple). Le banc a son propre
+# Python (env/bin), seul à connaître les applications : « python » seul est
+# celui de l'image (vu au rodage : « No module named frappe »).
+docker compose exec -T backend "$PY" -c 'import frappe.storage.url' >/dev/null 2>&1 ||
 	die "frappe.storage manque à l image : la pile Suite exige l image fidfh-suite (Frappe de développement)"
-ok "image : Frappe de développement (frappe.storage présent)"
+version=$(docker compose exec -T backend "$PY" -c 'import frappe; print(frappe.__version__)' 2>/dev/null | tail -n 1 | tr -d '[:space:]' || true)
+ok "image : Frappe de développement ($version), frappe.storage présent"
 
 etape "Site (connexion obligatoire par Keycloak)"
 # Le script de la pile Frappe, lu dans ce dossier (FIDFH_BENCH_DIR) : même

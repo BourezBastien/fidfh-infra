@@ -48,12 +48,15 @@ except json.JSONDecodeError:
 print(",".join(sorted(c.get("Service", "?") for c in d if c.get("State") != "running" and c.get("Service") != "configurator")))
 ' 2>/dev/null)
 [ -z "$arretes" ] && ok "conteneurs en cours d exécution" || ko "conteneurs arrêtés : $arretes"
-image=$(docker compose exec -T backend python -c 'import frappe; print(frappe.__version__)' 2>/dev/null | tail -n 1 | tr -d '[:space:]' || true)
+# Le banc a son propre Python (env/bin), seul à connaître les applications :
+# « python » seul est celui de l'image (vu au rodage : « No module named frappe »).
+PY=/home/frappe/frappe-bench/env/bin/python
+image=$(docker compose exec -T backend "$PY" -c 'import frappe; print(frappe.__version__)' 2>/dev/null | tail -n 1 | tr -d '[:space:]' || true)
 case $image in
 *dev*) ok "Frappe de développement ($image) : celui que Suite exige" ;;
 *) ko "Frappe « ${image:-illisible} » : la branche de développement est attendue (image fidfh-suite, role.sh $FIDFH_ROLE)" ;;
 esac
-if docker compose exec -T backend python -c 'import frappe.storage.url' >/dev/null 2>&1; then
+if docker compose exec -T backend "$PY" -c 'import frappe.storage.url' >/dev/null 2>&1; then
 	ok "module frappe.storage présent (absent de la branche stable)"
 else
 	ko "module frappe.storage absent : ce n est pas l image de la pile Suite"
