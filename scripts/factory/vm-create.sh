@@ -219,7 +219,19 @@ etape "Service du préseed sur $GATEWAY:$SERVE_PORT (chemins à jeton)"
 	python3 "$SCRIPT_DIR/serve-preseed.py" "$SERVE_PORT" "$GATEWAY" "$SERVE_TOKEN" \
 		>/dev/null 2> "$FACTORY_DIR/http-$VMID.log" &
 HTTP_PID=$!
-trap 'kill "$HTTP_PID" "${READER_PID:-}" 2>/dev/null || true; rm -f "$PRESEED"' EXIT
+# Arrête un lecteur de console : son sous-shell et son processus Python (tuer
+# le seul sous-shell laisserait le second lire le socket, indéfiniment).
+arreter_lecteur() {
+	local pid=$1 enfant
+	[ -n "$pid" ] || return 0
+	for enfant in $(pgrep -P "$pid"); do kill "$enfant" 2>/dev/null || true; done
+	kill "$pid" 2>/dev/null || true
+}
+# Le lecteur du premier démarrage reste lié à une VM qui tourne : sans lui,
+# il lui survit — du même nom de commande que la fabrique, qu'un attendant
+# croit alors encore au travail (vu : six créations lancées trois à la fois,
+# les trois suivantes jamais parties).
+trap 'kill "$HTTP_PID" 2>/dev/null || true; arreter_lecteur "${LECTEUR_AMORCAGE:-}"; rm -f "$PRESEED"' EXIT
 # Le fichier n'est effacé qu'une fois le serveur déclaré prêt (contenu lu).
 n=0
 until /usr/bin/grep -q 'prêt' "$FACTORY_DIR/http-$VMID.log" 2>/dev/null; do
@@ -389,7 +401,7 @@ qm set "$VMID" --boot 'order=scsi0'
 etape "Démarrage et attente du déverrouillage (Clevis → Tang) puis de SSH"
 # La console du premier démarrage est capturée elle aussi : sans elle, un
 # démarrage qui s'arrête dans l'initramfs ne laisse aucune trace lisible.
-lecteur_console "$FACTORY_DIR/console-$VMID-boot.log" >/dev/null
+LECTEUR_AMORCAGE=$(lecteur_console "$FACTORY_DIR/console-$VMID-boot.log" | head -n 1)
 qm start "$VMID"
 DEADLINE=$((SECONDS + TIMEOUT_BOOT))
 until (exec 3<>"/dev/tcp/$IP/22") 2>/dev/null; do
