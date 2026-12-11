@@ -259,6 +259,11 @@ services:
     restart: unless-stopped
     command: ["-conf", "/etc/coredns/Corefile"]
     environment:
+      # FIDFH_IP est lu par CoreDNS lui-même ({$FIDFH_IP} dans le Corefile) :
+      # la substitution d'un « {$VAR} » y vient de l'environnement du conteneur,
+      # pas de celui de Compose — absent, l'adresse devenait vide et plus aucun
+      # nom ne résolvait (vu au rodage).
+      FIDFH_IP: ${FIDFH_IP:?}
       FIDFH_FQDN_INTRANET: ${FIDFH_FQDN_INTRANET:?}
       FIDFH_FQDN_SUITE: ${FIDFH_FQDN_SUITE:?}
       FIDFH_FQDN_MESSAGERIE: ${FIDFH_FQDN_MESSAGERIE:?}

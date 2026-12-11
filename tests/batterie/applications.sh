@@ -43,13 +43,19 @@ t_A3() {
 }
 
 t_A4() {
-	local r1 r2 r3
+	local r1 r2 r3 r4 r5
 	r1=$(vers_fournisseur "$(fidfh_fqdn intranet)" "$EMETTEUR_INTERNE" drupal_intranet "$(fidfh_ip vpn)")
 	r2=$(vers_fournisseur "$(fidfh_fqdn suite)" "$EMETTEUR_INTERNE" frappe_interne "$(fidfh_ip vpn)")
 	r3=$(vers_fournisseur "$(fidfh_fqdn visio)" "$EMETTEUR_PUBLIC" frappe_public)
+	r4=$(vers_fournisseur "$(fidfh_fqdn messagerie)" "$EMETTEUR_INTERNE" frappe_interne "$(fidfh_ip vpn)")
+	# La visio interne n'admet aucun invité extérieur : son lien d'invité
+	# part vers Keycloak, comme toute autre page.
+	r5=$(code_chemin "https://$(fidfh_fqdn suite)/meet/une-salle" --resolve "$(fidfh_fqdn suite):443:$(fidfh_ip vpn)")
 	[[ "$r1" == "302 drupal_intranet" && "$r2" == "302 frappe_interne" ]] || { echec A4 "intranet : $r1 ; suite : $r2"; return; }
-	[[ "$r3" == "302 frappe_public" ]] || { echec A4 "intranet et suite conformes ; visio : $r3"; return; }
-	ok_test A4 "intranet et suite : renvoyés vers Keycloak Interne ; visio : renvoyée vers Keycloak Public"
+	[[ "$r4" == "302 frappe_interne" ]] || { echec A4 "intranet et suite conformes ; messagerie interne : $r4"; return; }
+	[[ "$r5" == 302 ]] || { echec A4 "intranet, suite et messagerie conformes ; lien d invité de la visio interne : code $r5 (302 attendu)"; return; }
+	[[ "$r3" == "302 frappe_public" ]] || { echec A4 "zone interne conforme ; visio publique : $r3"; return; }
+	ok_test A4 "intranet, suite et messagerie interne : renvoyés vers Keycloak Interne, lien d invité de la visio interne compris ; visio publique : renvoyée vers Keycloak Public"
 }
 
 # connecte_extranet POT : la session porte-t-elle un compte de l'extranet ? Un
