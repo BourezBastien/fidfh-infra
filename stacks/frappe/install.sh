@@ -125,10 +125,26 @@ else
 	ancien=$(fidfh_fqdn visio)
 fi
 if docker compose exec -T backend test -d "sites/$ancien" 2>/dev/null; then
-	docker compose exec -T backend bench --site "$ancien" drop-site "$ancien" >/dev/null 2>&1 ||
+	# Sans sauvegarde (rien à garder d'un site retiré), et avec le mot de passe
+	# root de la base (DB_PASSWORD : compose.yaml le donne à MariaDB), passé
+	# comme à « bench new-site » (create-site.sh). Frappe le demande sinon au
+	# terminal : sans terminal, la commande échouait d'un EOF sans que le rôle
+	# dise pourquoi (vu au rodage). Les dernières lignes de sa sortie sont donc
+	# gardées pour l'arrêt.
+	sortie=$(docker compose exec -T backend bench --site "$ancien" drop-site "$ancien" \
+		--no-backup --db-root-username root --db-root-password "$(env_get DB_PASSWORD)" 2>&1) || {
+		echo "$sortie" | tail -n 6 >&2
 		die "l ancien site $ancien n a pas pu être retiré du banc"
+	}
+	unset sortie
 	echo "  ancien site $ancien retiré de ce banc (la visio a sa pile)"
 fi
+# Frappe ne supprime pas le dossier d'un site retiré : il le déplace vers
+# « archived/sites », dans le conteneur. Rien n'est à garder : la copie est
+# retirée à chaque passage (le joker s'étend dans le conteneur : Frappe
+# numérote une seconde archive du même nom).
+docker compose exec -T backend sh -c 'rm -rf "/home/frappe/frappe-bench/archived/sites/$1"*' _ "$ancien" >/dev/null 2>&1 ||
+	die "la copie archivée de $ancien n a pas pu être retirée"
 for entree in "${SITES[@]}"; do
 	nom=${entree%%|*}
 	# shellcheck disable=SC2086

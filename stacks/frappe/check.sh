@@ -51,4 +51,12 @@ for entree in "${SITES[@]}"; do
 		--kwargs '{"doctype": "System Settings", "fieldname": "disable_user_pass_login"}' 2>/dev/null | tail -n 1 | tr -d '[:space:]')
 	[ "$motdepasse" = 1 ] && ok "$nom : connexion par mot de passe fermée" || ko "$nom : connexion par mot de passe ouverte"
 done
+# L'ancien site de la visio (ou de la Suite) n'a plus sa place sur ce banc :
+# la visio a la pile « suite » (install.sh le retire).
+if [ "$FIDFH_ROLE" = frappe-int ]; then ancien=$(fidfh_fqdn suite); else ancien=$(fidfh_fqdn visio); fi
+if docker compose exec -T backend test -d "sites/$ancien" >/dev/null 2>&1; then
+	ko "$ancien : ancien site encore sur ce banc (la visio a la pile suite)"
+else
+	ok "$ancien : aucun ancien site de la visio sur ce banc"
+fi
 fidfh_resume
