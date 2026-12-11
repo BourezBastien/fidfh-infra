@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# FIDFH — recrée les machines de test : détruit les VM demandées, retire leurs
-# identifiants et secrets périmés, puis relance les rôles par vagues, en
-# parallèle à l'intérieur de chaque vague. À lancer en root sur l'hôte Proxmox.
+# FIDFH — recrée les machines de test : détruit les VM demandées, les fait
+# recréer par la fabrique toutes en même temps, puis relance les rôles en deux
+# vagues. À lancer en root sur l'hôte Proxmox.
 #
 #   scripts/recree-machines-test.sh [--arriere-plan] [rôle…]
 #
@@ -11,10 +11,12 @@
 # « prod » explicitement : les VM de production ont leurs propres identifiants
 # et ne se détruisent pas par une commande de test.
 #
-# Elle refuse de partir si un rôle, « tout » ou la batterie est en cours :
-# deux déploiements écrivent les mêmes fichiers de secrets en même temps et
-# les tronquent, et une VM détruite sous un déploiement laisse une pile à
-# moitié posée.
+# Elle refuse de partir si un rôle de test, le déploiement complet de test ou
+# la batterie est en cours : deux déploiements écrivent les mêmes fichiers de
+# secrets en même temps et les tronquent, et une VM détruite sous un
+# déploiement laisse une pile à moitié posée. Un déploiement de production ne
+# bloque pas : ni ses VM, ni ses secrets (/root/fidfh/secrets/prod), ni ses
+# journaux ne sont touchés d'ici.
 #
 # Par rôle détruit : la VM (éteinte durement, puis détruite — une machine de
 # test n'a rien à arrêter proprement), sa ligne du fichier known_hosts de la
@@ -28,20 +30,30 @@
 # machines disparues. Les autres piles relisent les secrets partagés à leur
 # prochain passage de role.sh.
 #
-# Ordre de relance — chaque vague attend la précédente (l'ordre de role-tout
-# réordonné pour paralléliser ce qui n'a pas de dépendance) :
-#   1. keycloak, vpn            : ils déclarent les secrets des clients SSO des
-#                                 autres piles, et la clé de mise en route de
-#                                 « poste » ;
-#   2. proxy, sfu               : le proxy relève la racine de son autorité
-#                                 locale (le faisceau de confiance en dépend),
-#                                 le sfu déclare le secret que le banc Frappe
-#                                 lit ;
-#   3. frappe, drupal           : clients SSO de Keycloak Public, certificats
-#                                 du proxy ;
-#   4. frappe-int, drupal-int   : clients SSO de Keycloak Interne ;
-#   5. monitoring, poste        : la supervision collecte les machines posées,
-#                                 l'appareil s'inscrit au NetBird de « vpn ».
+# Deux temps :
+#   A. la fabrique pour toutes les VM demandées en même temps (départs
+#      espacés de 20 s, journaux fabrique-<rôle>-test.log) : aucune
+#      dépendance entre machines — chacune a son préseed rendu, son port de
+#      service et son journal (vm-create.sh) ;
+#   B. les rôles en deux vagues. L'ordre est vérifié dans les piles (ce que
+#      chaque install.sh lit dans /opt/fidfh/.secrets.env, alimenté par les
+#      fichiers que role.sh rapporte de .secrets-export.env), pas deviné :
+#        1. keycloak, vpn, sfu, proxy — les seuls qui DÉCLARENT des secrets
+#           pour les autres (keycloak : SSO_PUBLIC_FRAPPE et SSO_PUBLIC_DRUPAL
+#           ; vpn : SSO_INTERNE_* et la clé de mise en route « pour-poste »
+#           ; sfu : SFU_SECRET pour la pile suite de la zone publique) et
+#           les deux autorités locales dont dépend le faisceau de confiance
+#           (la racine est relevée à la fin de leur passage) ;
+#        2. frappe (SSO_PUBLIC_FRAPPE, SFU_SECRET, racine du proxy), drupal
+#           (SSO_PUBLIC_DRUPAL), frappe-int et drupal-int (SSO_INTERNE_*
+#           du vpn, racine du vpn), monitoring (SSO_INTERNE_GRAFANA du vpn),
+#           poste (NETBIRD_SETUP_KEY du vpn) — aucun ne lit un secret déclaré
+#           par un rôle de cette même vague ; le contrôle du poste ne sonde
+#           que le routage du tunnel (le vpn, première vague), pas les
+#           applications ; celui du vpn ne fait que des avertissements sur ce
+#           qui dépend du proxy.
+#      Une fabrique qui a échoué n'empêche pas la vague : role.sh recrée la
+#      VM manquante de son côté.
 # Le journal de chaque rôle : /root/fidfh/logs/<rôle>-test.log ; le bilan dit
 # quels rôles finissent « ROLE … : OK » et sort en erreur sinon. Son propre
 # journal, en arrière-plan : /root/fidfh/logs/recree-test.log.
@@ -120,8 +132,8 @@ etape "Mise à jour du dépôt sur l'hôte"
 git -C "$REPO_DIR" pull --ff-only -q 2>&1 | tail -n 2 || true
 
 # --- Les deux fichiers d'installation Debian, une fois pour toutes ---------------
-# Plusieurs fabrique peuvent tourner en même temps (une vague = plusieurs VM) ;
-# qu'aucune ne télécharge en même temps que les autres dans le même fichier.
+# Les fabrique tournent toutes en même temps ; qu'aucune ne télécharge en
+# même temps que les autres dans le même fichier.
 NETBOOT_BASE="https://deb.debian.org/debian/dists/trixie/main/installer-amd64/current/images/netboot/debian-installer/amd64"
 if [ ! -s "$FACTORY_DIR/linux" ] || [ ! -s "$FACTORY_DIR/initrd.gz" ]; then
 	etape "Téléchargement du noyau et de l'initrd d'installation Debian 13 (netboot)"
@@ -171,6 +183,45 @@ detruire_role() {
 		rm -f "$SECRETS_DIR/pour-poste.env"
 	fi
 	return 0
+}
+
+attendre_fabrique() {
+	local role=$1 n=0 vmid name journal ligne
+	read -r vmid name <<< "$(fidfh_params "$role" | awk '{print $1, $2}')"
+	journal="$LOGS_DIR/fabrique-$role-$ENV.log"
+	# Vu une fois, puis attendu parti : le détachement peut prendre une seconde.
+	until pgrep -f "factory/vm-create.s[h] $vmid " >/dev/null 2>&1; do
+		n=$((n + 1))
+		[ "$n" -lt 12 ] || break
+		sleep 5
+	done
+	if ! pgrep -f "factory/vm-create.s[h] $vmid " >/dev/null 2>&1; then
+		# Finie avant d'avoir été vue (échec immédiat) ou jamais lancée :
+		# le journal dit « Terminé » si la VM est prête.
+		if /usr/bin/grep -q "Terminé : $name " "$journal" 2>/dev/null; then
+			echo "  $name ($role) : fabrique déjà faite"
+			return 0
+		fi
+		ligne=$(tail -n 1 "$journal" 2>/dev/null || echo "journal absent")
+		echo "  $name ($role) : fabrique en échec — $ligne"
+		return 1
+	fi
+	n=0
+	while pgrep -f "factory/vm-create.s[h] $vmid " >/dev/null 2>&1; do
+		n=$((n + 1))
+		if [ "$n" -ge 540 ]; then
+			echo "  $name ($role) : fabrique toujours en cours après 1 h 30"
+			return 1
+		fi
+		sleep 10
+	done
+	if /usr/bin/grep -q "Terminé : $name " "$journal" 2>/dev/null; then
+		echo "  $name ($role) : fabrique OK"
+		return 0
+	fi
+	ligne=$(tail -n 3 "$journal" 2>/dev/null | tr '\n' ';')
+	echo "  $name ($role) : fabrique en échec — $ligne"
+	return 1
 }
 
 attendre_role() {
@@ -227,14 +278,37 @@ for role in "${DEMANDES[@]}"; do
 	detruire_role "$role"
 done
 
-# --- Relance par vagues -----------------------------------------------------------
+# --- A. Fabrique de toutes les VM, en même temps -----------------------------------
+# Dix installations en même temps partagent les disques : les garde-fous de
+# temps de la fabrique sont doublés (FIDFH_INSTALL_TIMEOUT, FIDFH_BOOT_TIMEOUT).
 ECHECS=""
-etape "Relance des rôles par vagues"
-vague keycloak vpn
-vague proxy sfu
-vague frappe drupal
-vague frappe-int drupal-int
-vague monitoring poste
+etape "A. Création des VM en parallèle (départs espacés de 20 s)"
+for role in "${DEMANDES[@]}"; do
+	read -r vmid name bridge ip cores mem disk <<< "$(fidfh_params "$role")"
+	journal="$LOGS_DIR/fabrique-$role-$ENV.log"
+	if qm status "$vmid" >/dev/null 2>&1; then
+		# N'arrive pas dans ce déroulé (tout vient d'être détruit) : la fabrique
+		# refuserait de créer par-dessus. Le journal marque la VM comme prête.
+		echo "== Terminé : $name ($vmid) sur $ip (déjà présente, pas recréée)" > "$journal"
+		echo "  $name ($vmid) : déjà présente"
+		continue
+	fi
+	FIDFH_NET1="$(fidfh_net1 "$role")" FIDFH_INSTALL_TIMEOUT=4800 FIDFH_BOOT_TIMEOUT=900 \
+		setsid nohup bash "$REPO_DIR/scripts/factory/vm-create.sh" \
+		"$vmid" "$name" "$bridge" "$ip" "$cores" "$mem" "$disk" >"$journal" 2>&1 </dev/null &
+	echo "  $name ($vmid) : fabrique lancée (journal : $journal)"
+	sleep 20
+done
+for role in "${DEMANDES[@]}"; do
+	if ! attendre_fabrique "$role"; then
+		ECHECS="$ECHECS $role(fabrique)"
+	fi
+done
+
+# --- B. Rôles en deux vagues -------------------------------------------------------
+etape "B. Relance des rôles en deux vagues"
+vague keycloak vpn sfu proxy
+vague frappe drupal frappe-int drupal-int monitoring poste
 
 # --- Bilan -------------------------------------------------------------------------
 echo
@@ -243,6 +317,7 @@ if [ -z "$ECHECS" ]; then
 	echo "RECREE TOUT OK : ${DEMANDES[*]}"
 else
 	echo "RECREE RÔLES EN ÉCHEC :$ECHECS"
-	echo "journaux : $LOGS_DIR/<rôle>-$ENV.log (dernière ligne : « ROLE … : OK », ou « ARRÊT »)"
+	echo "journaux : $LOGS_DIR/fabrique-<rôle>-$ENV.log et $LOGS_DIR/<rôle>-$ENV.log"
+	echo "(dernière ligne d'un rôle : « ROLE … : OK », ou « ARRÊT »)"
 	exit 1
 fi

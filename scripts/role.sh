@@ -280,8 +280,11 @@ composer_faisceau() {
 		[ -f "$f" ] && fichiers+=("$f")
 	done
 	[ "${#fichiers[@]}" -gt 0 ] || return 0
-	cat "${fichiers[@]}" > "$SECRETS_DIR/ca-bundle.crt.nouveau"
-	mv -f "$SECRETS_DIR/ca-bundle.crt.nouveau" "$SECRETS_DIR/ca-bundle.crt"
+	# Deux rôles à autorité locale (proxy, vpn) peuvent composer en même
+	# temps : chaque écriture va à son fichier provisoire — le dernier
+	# renommé l'emporte, avec toutes les racines alors présentes.
+	cat "${fichiers[@]}" > "$SECRETS_DIR/ca-bundle.crt.nouveau.$$"
+	mv -f "$SECRETS_DIR/ca-bundle.crt.nouveau.$$" "$SECRETS_DIR/ca-bundle.crt"
 }
 
 # Le faisceau est apporté à chaque VM dès qu'il a été composé (après le premier
