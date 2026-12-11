@@ -47,7 +47,8 @@ use Symfony\Component\HttpKernel\KernelEvents;
  * /user/login, ni par le paramètre « showcore » d'openid_connect.
  *
  * Si le client n'est pas configuré, la réponse est « 503, SSO non configuré » :
- * rien n'est montré, personne n'est renvoyé dans une boucle.
+ * rien n'est montré, personne n'est renvoyé dans une boucle. Une connexion
+ * refusée ou échouée s'affiche de même en 403, sans nouvelle tentative.
  */
 final class RedirectionAnonyme implements EventSubscriberInterface {
 
@@ -160,25 +161,22 @@ final class RedirectionAnonyme implements EventSubscriberInterface {
 	 * La réponse à un visiteur anonyme : la redirection vers le fournisseur.
 	 */
 	private function reponse(Request $request): Response {
-		// Une erreur de connexion attend d'être montrée (échec de l'échange du
-		// code au rappel) : repartir vers Keycloak bouclerait. Le message est
-		// montré, et la boucle s'arrête.
-		$messages = $this->session->get('messages');
-		if (is_array($messages) && !empty($messages['error'])) {
-			$erreurs = is_array($messages['error']) ? $messages['error'] : [$messages['error']];
-			$textes = [];
-			foreach ($erreurs as $message) {
-				$textes[] = is_array($message) && isset($message['message']) ? (string) $message['message'] : (string) $message;
-			}
-			unset($messages['error']);
-			if ($messages === []) {
-				$this->session->remove('messages');
-			}
-			else {
-				$this->session->set('messages', $messages);
-			}
+		// Une erreur de connexion attend d'être montrée (compte refusé par le
+		// module, échec de l'échange du code au rappel) : repartir vers Keycloak
+		// bouclerait — le fournisseur, qui tient déjà sa session, renverrait
+		// aussitôt. Le message est montré, puis effacé.
+		// Les messages du cœur sont ceux du Messenger : le sac de messages flash
+		// de la session, et non une clé « messages ». Ils se lisent sans être
+		// consommés (« peek ») ; le sac est effacé ensuite : rien d'autre n'est
+		// à montrer à un visiteur qui n'a pas de session.
+		// (Vu au rodage : lu sous « messages », le refus n'était jamais vu, et
+		// un compte sans groupe bouclait entre le site et le fournisseur.)
+		$sac = $this->session->getFlashBag();
+		$erreurs = array_map('strval', $sac->peek('error'));
+		if ($erreurs !== []) {
+			$sac->clear();
 			return new Response(
-				"Connexion impossible : " . implode(' ', $textes) . " Si cela persiste, prévenir l'administrateur du site.",
+				"Connexion impossible : " . implode(' ', $erreurs) . " Si cela persiste, prévenir l'administrateur du site.",
 				403,
 				self::ENTETES
 			);

@@ -16,7 +16,8 @@ REALM_INTERNE=fidfh-interne
 # refusée par les sites, et le test A6 qui le lui retirait sans le lui rendre).
 # L'appartenance s'écrit par « update users/<id>/groups/<id> » — la forme que
 # la pile « vpn » utilise —, se lit par « get » du même lien et se retire par
-# « remove ».
+# « delete users/<id>/groups/<id> ». Il n'y a pas de commande « remove » non
+# plus (vu au rodage : « Unmatched arguments », le groupe jamais retiré).
 # compte_dans_groupe RÔLE UID GID [REALM]
 compte_dans_groupe() {
 	local realm=${4:-$([ "$1" = keycloak ] && echo "$REALM_PUBLIC" || echo "$REALM_INTERNE")}
@@ -104,12 +105,12 @@ t_A4() {
 }
 
 # connecte_extranet POT : la session porte-t-elle un compte de l'extranet ? Un
-# visiteur connecté qui demande une page de compte reste sur le site ; sans
-# session, il en part vers Keycloak.
+# visiteur connecté qui demande la page de compte est renvoyé, sur le site, à
+# sa propre page ; sans session, il en part vers Keycloak.
 connecte_extranet() {
 	local r
 	r=$(demande "$1" "https://$(fidfh_fqdn extranet)/user" FIDFH_SUIVRE=non)
-	[[ "$r" == *'"code": 30'* && "$r" == *'"location_hote": "'"$(fidfh_fqdn extranet)"'"'* ]]
+	[[ "$r" == *'"code": 30'* && "$r" == *'"location_hote": "'"$(fidfh_fqdn extranet)"'"'* && "$r" == *'"location_chemin": "/user/"'* ]]
 }
 
 t_A5() {
@@ -179,7 +180,8 @@ t_A6() {
 	# groupe est déclaré dès le retrait : il se joue à la sortie de la batterie
 	# si l'essai s'interrompt entre les deux.
 	remise compte_entre_dans_groupe keycloak alice "$gid"
-	kcadmin keycloak remove "users/$uid/groups/$gid" -r "$REALM_PUBLIC" >/dev/null
+	kcadmin keycloak delete "users/$uid/groups/$gid" -r "$REALM_PUBLIC" >/dev/null
+	compte_dans_groupe keycloak "$uid" "$gid" && mauvais="$mauvais retrait-du-groupe-refusé(kcadm)"
 	se_connecter "$POT_B" "https://$(fidfh_fqdn formations)/courses" alice "$mdp" >/dev/null
 	apres=$(profils_frappe "$(fidfh_fqdn formations)")
 	compte_entre_dans_groupe keycloak alice "$gid" || mauvais="$mauvais groupe-non-rendu(kcadm)"
@@ -188,9 +190,9 @@ t_A6() {
 	se_connecter "$POT_A" "https://$(fidfh_fqdn formations)/courses" alice "$mdp" >/dev/null
 	reapres=$(profils_frappe "$(fidfh_fqdn formations)")
 	effacer_pots
-	[[ "$avant" == *"FIDFH Student,"* ]] || mauvais="$mauvais groupe présent → profils « $avant »"
+	[[ "$avant" == *"FIDFH Student"* ]] || mauvais="$mauvais groupe présent → profils « $avant »"
 	[[ "$apres" != *"FIDFH Student"* ]] || mauvais="$mauvais groupe retiré → profils « $apres »"
-	[[ "$reapres" == *"FIDFH Student,"* ]] || mauvais="$mauvais groupe rendu → profils « $reapres »"
+	[[ "$reapres" == *"FIDFH Student"* ]] || mauvais="$mauvais groupe rendu → profils « $reapres »"
 	[ -z "$mauvais" ] && ok_test A6 "groupes Keycloak → Role Profile Frappe : donné, retiré à la connexion suivant le retrait, rendu" || echec A6 "$mauvais"
 }
 
@@ -217,8 +219,10 @@ t_A7() {
 	done
 	mdp=$(mot_de_passe_test keycloak)
 	effacer_pots
+	# Le refus doit venir d'un vrai envoi du mot de passe (un GET sur cette
+	# adresse est refusé de la même façon, et ne prouvait rien).
 	corps=$(demande "$POT_A" "https://$(fidfh_fqdn formations)/api/method/login" FIDFH_METHODE=POST FIDFH_CORPS="usr=alice@fidfh.org&pwd=$mdp" FIDFH_SUIVRE=non)
-	[[ "$corps" == *'"code": 4'* ]] || mauvais="$mauvais mot-de-passe-local(${corps:0:120})"
+	[[ "$corps" == *'"code": 4'* && "$corps" == *'"methode": "POST"'* && "$corps" == *'"corps_envoye": true'* ]] || mauvais="$mauvais mot-de-passe-local(${corps:0:160})"
 	connecte_comme "$POT_A" "$(fidfh_fqdn formations)" alice@fidfh.org && mauvais="$mauvais mot-de-passe-local(session ouverte)"
 	effacer_pots
 	# L'extranet : inscription, mot de passe oublié, départs vers Keycloak et
@@ -249,8 +253,10 @@ t_A8() {
 	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn chat)/app" "$nom" "$mdp_bob")
 	[[ "$r" == *'"refus": true'* ]] || mauvais="$mauvais chat(${r:0:160})"
 	connecte_comme "$POT_A" "$(fidfh_fqdn chat)" "$nom@fidfh.org" && mauvais="$mauvais chat(session ouverte)"
+	# L'extranet refuse la connexion avant d'ouvrir une session : le compte
+	# lit le refus (403), sans boucle entre le site et le fournisseur.
 	r=$(se_connecter "$POT_A" "https://$(fidfh_fqdn extranet)/" "$nom" "$mdp_bob")
-	[[ "$r" == *'"code": 403'* ]] || mauvais="$mauvais extranet(${r:0:160})"
+	[[ "$r" == *'"code": 403'* && "$r" == *'"refus": true'* && "$r" == *'"inacheve": false'* ]] || mauvais="$mauvais extranet(${r:0:200})"
 	connecte_extranet "$POT_A" && mauvais="$mauvais extranet(session ouverte)"
 	effacer_pots
 	unset mdp_bob

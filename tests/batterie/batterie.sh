@@ -204,10 +204,16 @@ se_connecter() {
 	naviguer ouvrir
 }
 # demande POT URL [VARIABLE=VALEUR…] : une requête avec la session du pot.
+# Les variables non données sont posées vides par un second « local » : dans un
+# seul, elles étaient développées avant que la commande n'existe les valeurs
+# reçues, et arrivaient toutes vides au jouet — plus de recherche de texte, plus
+# de méthode ni de corps (A5, A7, A8, A9 en échec, et le refus du mot de passe
+# local contrôlé sur un simple GET).
 demande() {
 	local -x FIDFH_POT="$1" FIDFH_URL="$2" FIDFH_RESOLUTION="" FIDFH_FORMULAIRE=""
 	shift 2
-	local -x "$@" FIDFH_SUIVRE="${FIDFH_SUIVRE:-}" FIDFH_METHODE="${FIDFH_METHODE:-}" FIDFH_CORPS="${FIDFH_CORPS:-}" FIDFH_CHERCHER="${FIDFH_CHERCHER:-}"
+	local -x "$@"
+	local -x FIDFH_SUIVRE="${FIDFH_SUIVRE:-}" FIDFH_METHODE="${FIDFH_METHODE:-}" FIDFH_CORPS="${FIDFH_CORPS:-}" FIDFH_CHERCHER="${FIDFH_CHERCHER:-}"
 	naviguer demande
 }
 # envoie_formulaire POT URL CHAMP : le formulaire qui porte ce champ est envoyé.

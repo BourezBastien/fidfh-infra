@@ -22,10 +22,11 @@ Paramètres, tous par l'environnement (aucun secret en argument de commande) :
     FIDFH_FORMULAIRE    nom du champ qui désigne le formulaire à envoyer (formulaire)
 
 La sortie est un seul objet JSON : des codes, des chemins sans leur chaîne de
-requête, des noms de paramètres, des noms d'hôte. Jamais un cookie, un jeton,
-une valeur de paramètre ni un corps de réponse. « ouvrir » suit les
-redirections une à une, remplit une fois le formulaire qui demande le compte,
-et rend la main quand la page n'est plus une redirection.
+requête, des noms de paramètres, des noms d'hôte, la méthode et la présence d'un
+corps. Jamais un cookie, un jeton, une valeur de paramètre ni un corps de
+réponse. « ouvrir » suit les redirections une à une, remplit une fois le
+formulaire qui demande le compte, et rend la main quand la page n'est plus une
+redirection, au bout du compte d'étapes, ou devant un refus de connexion.
 """
 
 import html
@@ -269,7 +270,7 @@ def connexion():
 		chemin=chemin,
 		saisies=saisies,
 		formulaire_connexion=formulaire_de(page, 'name="username"')[0] is not None,
-		refus="n'a pas accès à cette application" in page,
+		refus="n'a pas accès à cette application" in page or "n'a pas accès à ce site" in page,
 		inacheve=etat in REDIRECTIONS and bool(entetes.get("location")),
 	).ecrire()
 
@@ -309,9 +310,11 @@ def demande():
 		location_hote=hote_lien,
 		location_chemin=chemin_lien,
 		location_parametres=noms_parametres(localisation) if localisation else [],
-		cherche=bool(re.search(cherché, page)) if cherché else None,
-		formulaire_connexion=formulaire_de(page, 'name="username"')[0] is not None,
-	).ecrire()
+			cherche=bool(re.search(cherché, page)) if cherché else None,
+			methode=methode,
+			corps_envoye=corps is not None,
+			formulaire_connexion=formulaire_de(page, 'name="username"')[0] is not None,
+		).ecrire()
 
 
 def envoyer_formulaire():
