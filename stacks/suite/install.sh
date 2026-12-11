@@ -65,12 +65,17 @@ fidfh_secrets_partages
 # publique, et seul bon là-bas (vu le 2026-12-11 : le site interne signait
 # avec le secret du SFU public, que le SFU interne refusait).
 if [ "$INTERNE" = 1 ]; then
-	secret=$(grep "^SFU_SECRET=..*" /opt/fidfh/.secrets-export.env 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d "\r" || true)
-	[ -n "$secret" ] ||
+	SFU_SECRET=$(grep "^SFU_SECRET=..*" /opt/fidfh/.secrets-export.env 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d "\r" || true)
+	[ -n "$SFU_SECRET" ] ||
 		die "SFU_SECRET manque dans /opt/fidfh/.secrets-export.env : lancer d'abord « role.sh frappe-int $FIDFH_ENV » (la pile « sfu » de cette VM l'y exporte au même passage)"
+	export SFU_SECRET
 else
-	secret=${SFU_SECRET:-}
+	[ -n "${SFU_SECRET:-}" ] ||
+		die "SFU_SECRET manque (secret du SFU public) : lancer d'abord « role.sh sfu $FIDFH_ENV », puis « role.sh frappe $FIDFH_ENV »"
 fi
+# Empreinte du secret du SFU de ce passage : les contrôles la confrontent à
+# celle que le site connaît, sans afficher les valeurs.
+empreinte_sfu=$(printf '%s' "$SFU_SECRET" | sha256sum | cut -c1-16)
 env_init
 env_set COMPOSE_PROJECT_NAME fidfh-suite
 env_set COMPOSE_FILE "compose.yaml:compose.caddy.yaml"
@@ -126,14 +131,9 @@ else
 	[ -n "$secret" ] || die "SSO_PUBLIC_FRAPPE manque : lancer d'abord « role.sh keycloak $FIDFH_ENV », puis « role.sh frappe »"
 fi
 env_set KEYCLOAK_CLIENT_SECRET "$secret"
-# Empreinte du secret du SFU apporté à ce passage : les contrôles la
-# confrontent à celle que le site connaît, sans afficher les valeurs.
-empreinte_sfu=$(printf '%s' "$secret" | sha256sum | cut -c1-16)
 unset secret
 env_secret DB_PASSWORD
 env_secret ADMIN_PASSWORD
-[ -n "${SFU_SECRET:-}" ] ||
-	die "SFU_SECRET manque (secret du SFU) : lancer d'abord « role.sh sfu $FIDFH_ENV », puis « role.sh frappe $FIDFH_ENV »"
 echo "  .env prêt"
 
 etape "Image et démarrage de la pile"
