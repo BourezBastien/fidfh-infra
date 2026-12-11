@@ -159,7 +159,7 @@ t_V4() {
 	creation=$(champ_visio "$r" creation)
 	[[ "$creation" == 4* ]] && [ "$(champ_visio "$r" renvoie)" = vrai ] &&
 		ok_test V4 "visio : un visiteur sans compte ne crée pas de réunion (API en $creation) et le lien d'une salle inconnue le renvoie vers Keycloak Public" ||
-		echec V4 "visiteur : création → ${creation:-absente} (4xx attendu), renvoi → $(champ_visio "$r" renvoie)"
+		echec V4 "visiteur : création → ${creation:-absente} (4xx attendu), renvoi → $(champ_visio "$r" renvoie) ; $(journal_visio "$r")"
 }
 
 # V5. La visio interne, par le VPN : un compte des équipes y tient une réunion,
