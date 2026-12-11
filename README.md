@@ -58,6 +58,27 @@ secrets. Un journal par machine et par environnement :
 `/root/fidfh/logs/<machine>-<environnement>.log`. La dernière ligne dit toujours
 soit « ROLE … : OK », soit où la commande s'est arrêtée.
 
+## Mémoire
+
+Chaque machine prend la taille de son rôle dans la table des machines
+(`fidfh_params`, `stacks/common/lib.sh`) : de 1 Go (le proxy de test) à 6 Go
+(les VM Frappe et l'appareil de test). Son socle (CrowdSec, fail2ban,
+cAdvisor, node_exporter) en consomme 200 à 400 Mio, et ses conteneurs
+remplissent le reste de cache de pages : ce qui reste libre dans la VM n'est
+pas du gâchis.
+
+Pour lire l'occupation réelle : le tableau de bord « FIDFH — machines » de
+Grafana (mémoire, processeur, disque de chaque VM), ou, sur l'hôte,
+`qm status <vmid> --verbose` (`maxmem` en octets : ce que la VM a en marche).
+`qm config` ne dit pas ce qui tourne : il porte aussitôt un changement demandé
+à chaud, qui ne s'applique qu'au démarrage.
+
+Pour changer la taille d'une machine : la table, puis relancer sa commande. Si
+la mémoire ou les processeurs diffèrent de la table, la commande redémarre
+proprement la VM en fin de passage, rejoue les contrôles, et ne dit « OK »
+qu'avec une machine conforme. Les invités remplissent leur mémoire de cache de
+pages : la somme des tailles de la table doit rester sous les 64 Go de l'hôte.
+
 ## Secrets
 
 Aucun secret n'est dans ce dépôt. Chaque machine tire les siens à son premier
@@ -134,11 +155,10 @@ consoles d'administration de Keycloak refusées hors VPN.
 Pas encore là :
 
 - **Une passe complète de la batterie à 39/39**, deux fois de suite, sur
-  machines détruites et recréées de zéro. Les tests R1 et R2 se jouent du
-  poste (`tests/batterie/depuis-le-poste.sh`, en cours d'écriture), les tests
-  V2 à V5 attendent les navigateurs automatisés (`tests/batterie/visio.sh`, en
-  cours d'écriture), et S4 (phrase de secours par la console) n'est pas
-  automatisé : la batterie le note en échec tant que rien ne le joue.
+  machines détruites et recréées de zéro (`scripts/recree-machines-test.sh`).
+  R1 et R2 se jouent depuis le poste (`tests/batterie/depuis-le-poste.sh`) ;
+  les tests V2 à V5 attendent les navigateurs automatisés
+  (`tests/batterie/visio.sh`, en cours d'écriture).
 - **Les notifications de production** : en test, les alertes vont aux puits de
   réception de la pile de supervision (le test M4 compte ce qu'ils reçoivent) ;
   pour la production, les paramètres SMTP et le webhook Discord restent à
