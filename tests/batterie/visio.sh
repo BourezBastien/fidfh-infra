@@ -195,7 +195,7 @@ t_V5() {
 		[ "$(champ_visio "$res" hote_rejoint)" != vrai ] || [ "$(champ_visio "$res" media_vers_sfu)" != vrai ] ||
 		[ "$(champ_visio "$res" page_invite_renvoie)" != vrai ] || [ "$(champ_visio "$res" acces_invite)" != faux ] ||
 		[[ "$(champ_visio "$res" api_invite)" != 4* ]]; then
-		echec V5 "interne : hôte $(champ_visio "$res" hote_rejoint), média vers le SFU $(champ_visio "$res" media_vers_sfu), page d'invité $(champ_visio "$res" page_invite_renvoie), accès d'invité $(champ_visio "$res" acces_invite), API d'invité $(champ_visio "$res" api_invite)$fermees"
+		echec V5 "interne : hôte $(champ_visio "$res" hote_rejoint), média vers le SFU $(champ_visio "$res" media_vers_sfu), page d'invité $(champ_visio "$res" page_invite_renvoie), accès d'invité $(champ_visio "$res" acces_invite), API d'invité $(champ_visio "$res" api_invite) ; $(journal_visio "$res")$fermees"
 		return
 	fi
 	ok_test V5 "visio interne sous VPN : le compte des équipes tient une réunion et son média part au serveur de flux interne ; un invité extérieur en est exclu (accès refusé, API d'invité en $(champ_visio "$res" api_invite), page renvoyée vers Keycloak Interne) ; sans VPN, la porte et le SFU interne ne répondent plus"
