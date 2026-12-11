@@ -251,6 +251,34 @@ if qm status "$VMID" >/dev/null 2>&1; then
 	die "la VM $VMID existe déjà"
 fi
 etape "Création de la VM $VMID ($NAME, $CORES c / ${MEM}M / ${DISK}G sur $BRIDGE en $IP)"
+# Une seule création à la fois. Proxmox fabrique l'image disque sous son
+# verrou de stockage (cluster_lock_storage, sur /var/lock/pve-manager/
+# pve-storage-local), qu'il garde jusqu'au bout — deux minutes pour 64 Go — et
+# il n'attend ce verrou qu'une dizaine de secondes : lancée dans cet
+# intervalle, une seconde fabrique meurt de « can't lock file
+# '…/pve-storage-local' - got timeout » (vu le 2026-12-11 : dix machines
+# espacées de 20 s, six refusées). Ce verrou à nous attend sans limite : les
+# créations passent une à une — elles l'étaient déjà côté Proxmox — et les
+# installations restent en parallèle. Il vit sur /run/lock (tmpfs) : flock
+# n'existe pas sur pmxcfs. Le descripteur se ferme tout seul en cas d'échec.
+exec 9>"/run/lock/fidfh-vm-create.lock"
+flock 9
+qm create "$VMID" \
+	--name "$NAME" \
+	--cores "$CORES" \
+	--memory "$MEM" \
+	--cpu host \
+	--scsihw virtio-scsi-pci \
+	--scsi0 "local:$DISK,format=qcow2" \
+	--net0 "virtio,bridge=$BRIDGE" \
+	"${NET1_CREATE[@]}" \
+	--serial0 socket \
+	--vga serial0 \
+	--agent 1 \
+	--ostype l26 \
+	--boot 'order=scsi0'
+flock -u 9
+exec 9>&-
 # Processeur de l'hôte, pas le défaut « kvm64 » : celui-ci n'a ni AES-NI (le
 # chiffrement des disques s'en trouverait ralenti) ni les jeux d'instructions
 # x86-64-v2 qu'exigent certaines images (Keycloak : « Fatal glibc error: CPU
