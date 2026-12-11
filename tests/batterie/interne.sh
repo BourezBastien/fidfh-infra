@@ -67,7 +67,12 @@ meme_cibles() {
 
 # cibles_interne : tout ce qu'un appareil peut tenter dans la zone interne et sur
 # l'hôte — SSH, ports applicatifs, exporteurs, supervision, la porte de la VM du
-# VPN sur ses deux adresses, SSH, console, proxy SPICE et Tang de l'hôte.
+# VPN sur ses deux adresses, SSH, console et proxy SPICE de l'hôte. N'y figure
+# pas Tang (TCP 80 de l'hôte) : le pare-feu de l'hôte le sert à toutes les VM
+# des deux réseaux, par conception — ce sont elles qui débloquent leur disque au
+# démarrage (tests S2 et S4), et Tang ne rend une clé qu'à qui apporte le secret
+# correspondant (vu au rodage : la VM « poste », posée dans la DMZ, l'atteint
+# sans VPN, comme toute VM de la DMZ).
 cibles_interne() {
 	local v f d m h
 	v=$(fidfh_ip vpn) f=$(fidfh_ip frappe-int) d=$(fidfh_ip drupal-int) m=$(fidfh_ip monitoring)
@@ -76,7 +81,7 @@ cibles_interne() {
 	printf '%s:22 %s:8080 %s:8090 %s:3000 %s:9100 ' "$f" "$f" "$f" "$f" "$f"
 	printf '%s:22 %s:8080 %s:9100 ' "$d" "$d" "$d"
 	printf '%s:22 %s:3000 %s:9090 %s:9093 %s:9100 ' "$m" "$m" "$m" "$m" "$m"
-	printf '%s:22 %s:8006 %s:3128 %s:80' "$h" "$h" "$h" "$h"
+	printf '%s:22 %s:8006 %s:3128' "$h" "$h" "$h"
 }
 # cibles_ouvertes_par_vpn : ce qu'un appareil inscrit atteint, et rien d'autre
 # (politiques de setup-key.sh, pile « vpn »).
@@ -210,50 +215,113 @@ t_I3() {
 	fi
 }
 
-# I4. Un appareil révoqué est coupé. Le sien est retiré du service de gestion par
-# l'API (pile « vpn », jeton personnel du compte de test, jamais affiché) ; il
-# perd son tunnel, et la porte ne répond plus. Remis en service avec son état
-# effacé, il se réinscrit par sa clé de mise en route et retrouve le tunnel.
-t_I4() {
-	poste_present || { absent I4 "aucune VM « poste » inscrite au VPN de test (rôle « poste », test seulement)"; return; }
-	poste_connecte || { echec I4 "appareil de test avant l'essai : $(poste_etat)"; return; }
-	local porte retire etat ouverts
-	porte=$(fidfh_ip vpn):443
-	retire=$(dans_vm_args "$(fidfh_ip vpn)" "${FIDFH_PREFIX}poste-batterie" 2>/dev/null <<'RETIRE' | tail -n 1 || echo injoignable
+# I4. Un appareil révoqué est coupé, et pour de bon. L'appareil de test
+# s'inscrit d'abord par une clé de mise en route à usage unique, créée pour
+# l'essai ; il est retiré du service de gestion par l'API (pile « vpn », jeton
+# personnel du compte de test, jamais affiché) ; il perd son tunnel, la porte ne
+# répond plus — et son client relancé ne le fait pas revenir. Il reprend ensuite
+# son inscription d'origine.
+# Pourquoi la clé à usage unique (vu au rodage) : retiré, un appareil reste
+# coupé tant que son client tourne (client/internal/connect.go, v0.85.0 : un pair
+# inconnu du service de gestion le laisse « en attente d une connexion ») ; mais
+# son client relancé le réinscrit de lui-même s'il détient encore une clé de
+# mise en route réutilisable — avec une nouvelle adresse. Révoquer un appareil
+# pour de bon, c'est donc le retirer ET que son inscription ne soit pas
+# rejouable : clé à usage unique, clé révoquée depuis, ou inscription par SSO.
+I4_PRELUDE=$(cat <<'PRELUDE'
 cd /opt/fidfh/vpn || exit 1
 . /opt/fidfh/common/lib.sh
-# Le jeton personnel du compte de test, comme à l'installation (install.sh) : il
-# reste dans l'environnement de ce script et ne s'affiche pas.
+# Le jeton personnel du compte de test, comme à l'installation (install.sh) :
+# il reste dans l'environnement de ce script et ne s'affiche pas.
 NETBIRD_PAT=$(env NETBIRD_DOMAIN="$(env_get NETBIRD_DOMAIN)" KC_ISSUER="$(env_get KC_ISSUER)" DMZ_PROXY_IP="$(env_get DMZ_PROXY_IP)" \
-	FIDFH_IP_DMZ="$(env_get FIDFH_IP_DMZ)" FIDFH_PILE="$PWD" ${FIDFH_CACERT:+FIDFH_CACERT="$FIDFH_CACERT"} python3 jeton-admin.py) ||
+	FIDFH_IP_DMZ="$(env_get FIDFH_IP_DMZ)" FIDFH_PILE="$PWD" ${FIDFH_CACERT:+FIDFH_CACERT="$FIDFH_CACERT"} python3 jeton-admin.py 2>/dev/null) ||
 	{ echo "jeton refuse"; exit 0; }
 export NETBIRD_PAT
 . ./api.sh
-appeler GET "/peers?name=$1"
+PRELUDE
+)
+# i4_dans_vpn SCRIPT : SCRIPT est joué en root dans la VM du VPN, où le jeton
+# personnel du compte de test est dans l'environnement et api.sh est chargé. En
+# rend la dernière ligne.
+i4_dans_vpn() { dans_vm "$(fidfh_ip vpn)" <<<"${I4_PRELUDE}
+$1" 2>/dev/null | tail -n 1; }
+# i4_poste_inscription CLÉ : sur l'appareil, la clé de mise en route CLÉ remplace
+# la sienne dans le .env (l'ancienne est gardée, à la racine de la VM, pour la
+# fin de l'essai), l'état du client est effacé et le client repart. La clé
+# voyage dans le texte du script, lu sur son entrée standard : ni affichée, ni
+# dans les arguments d'un processus.
+i4_poste_inscription() {
+	dans_vm "$(poste_ip)" >/dev/null 2>&1 <<INSCRIPTION
+cd /opt/fidfh/poste || exit 1
+. /opt/fidfh/common/lib.sh
+umask 077
+[ -s /root/.fidfh-poste-cle-origine ] || sed -n 's/^NETBIRD_SETUP_KEY=//p' .env | tail -n 1 > /root/.fidfh-poste-cle-origine
+[ -s /root/.fidfh-poste-cle-origine ] || exit 1
+env_set NETBIRD_SETUP_KEY "$1"
+docker compose stop client >/dev/null 2>&1
+docker volume rm fidfh-poste_client-netbird >/dev/null 2>&1
+docker compose up -d client >/dev/null 2>&1
+INSCRIPTION
+}
+# i4_poste_retablir : la clé de mise en route d'origine revient dans le .env de
+# l'appareil, l'état du client est effacé ; l'appareil est attendu connecté.
+i4_poste_retablir() {
+	texte_vm "$(poste_ip)" 'cd /opt/fidfh/poste || exit 1; . /opt/fidfh/common/lib.sh; [ -s /root/.fidfh-poste-cle-origine ] || exit 1; env_set NETBIRD_SETUP_KEY "$(head -n 1 /root/.fidfh-poste-cle-origine)"; rm -f /root/.fidfh-poste-cle-origine; docker compose stop client >/dev/null 2>&1; docker volume rm fidfh-poste_client-netbird >/dev/null 2>&1; docker compose up -d client >/dev/null 2>&1' >/dev/null
+	attendre_que poste_connecte 180
+}
+t_I4() {
+	poste_present || { absent I4 "aucune VM « poste » inscrite au VPN de test (rôle « poste », test seulement)"; return; }
+	poste_connecte || { echec I4 "appareil de test avant l'essai : $(poste_etat)"; return; }
+	local porte cle id_cle retire etat="" ouverts revient="" ouverts_apres n=0
+	porte=$(fidfh_ip vpn):443
+	# Une clé de mise en route à usage unique pour l'essai : une heure, un seul
+	# usage, aucun groupe automatique (l'appareil rejoint « All », comme toujours).
+	cle=$(i4_dans_vpn 'appeler POST /setup-keys "{\"name\":\"'"${FIDFH_PREFIX}"'poste-i4\",\"type\":\"one-off\",\"expires_in\":3600,\"usage_limit\":1,\"auto_groups\":[],\"revoked\":false}"
+[ "$API_CODE" = 200 ] || { echo "creation-refusee:$API_CODE"; exit 0; }
+cle=$(champ key <<< "$RETOUR")
+[ -n "$cle" ] && [ "$cle" != null ] || { echo "valeur-absente"; exit 0; }
+printf "%s %s\n" "$(champ id <<< "$RETOUR")" "$cle"')
+	case "$cle" in
+		creation-* | valeur-*) echec I4 "clé de mise en route à usage unique (API NetBird) : $cle"; return ;;
+	esac
+	id_cle=${cle%% *} cle=${cle#* }
+	i4_poste_inscription "$cle"
+	unset cle
+	if ! attendre_que poste_connecte 180; then
+		i4_poste_retablir
+		echec I4 "l appareil ne s inscrit pas avec une clé de mise en route à usage unique : $(poste_etat)"
+		return
+	fi
+	retire=$(i4_dans_vpn 'appeler GET "/peers?name='"${FIDFH_PREFIX}poste-batterie"'"
 [ "$API_CODE" = 200 ] || { echo "lectures des pairs : code $API_CODE"; exit 0; }
-id=$(id_par_nom "$1" <<< "$RETOUR")
+id=$(id_par_nom "'"${FIDFH_PREFIX}poste-batterie"'" <<< "$RETOUR")
 [ -n "$id" ] || { echo "l appareil n est pas inscrit"; exit 0; }
 appeler DELETE "/peers/$id"
-echo "suppression : code $API_CODE"
-RETIRE
-)
-	[[ "$retire" == "suppression : code 200" ]] || { echec I4 "révocation par l'API NetBird : $retire"; return; }
-	if ! attendre_que poste_coupe 180; then
-		echec I4 "l appareil retiré du service de gestion garde son tunnel : $(poste_etat)"
-		return
-	fi
-	etat=$(poste_etat)
+echo "suppression : code $API_CODE"')
+	[[ "$retire" == "suppression : code 200" ]] || { i4_poste_retablir; echec I4 "révocation par l API NetBird : $retire"; return; }
+	attendre_que poste_coupe 180 || etat=" ; retiré, l appareil garde son tunnel : $(poste_etat)"
 	ouverts=$(sonde "$(poste_ip)" "$porte")
-	# Réinscription : le client repart d'un état neuf, avec sa clé de mise en route.
-	texte_vm "$(poste_ip)" 'cd /opt/fidfh/poste && docker compose stop client >/dev/null 2>&1; docker volume rm fidfh-poste_client-netbird >/dev/null 2>&1; docker compose up -d client >/dev/null 2>&1' >/dev/null
-	if ! attendre_que poste_connecte 180; then
-		echec I4 "révoqué : $etat, porte →$ouverts ; mais l appareil ne se réinscrit pas : $(poste_etat)"
+	# Le client est relancé, état conservé : l'appareil inscrit à usage unique ne
+	# doit pas revenir. Une minute d'observation (vu au rodage : avec une clé
+	# réutilisable, il revenait en moins de cinq secondes).
+	texte_vm "$(poste_ip)" 'cd /opt/fidfh/poste && docker compose restart client >/dev/null 2>&1' >/dev/null
+	while [ "$n" -lt 12 ]; do
+		sleep 5
+		n=$((n + 1))
+		poste_connecte && break
+	done
+	poste_connecte && revient=" ; client relancé, l appareil revient : $(poste_etat)"
+	ouverts_apres=$(sonde "$(poste_ip)" "$porte")
+	# La clé à usage unique a servi : elle est supprimée.
+	i4_dans_vpn "appeler DELETE \"/setup-keys/${id_cle}\"" >/dev/null
+	if ! i4_poste_retablir; then
+		echec I4 "l essai est joué ($etat$revient ; porte →$ouverts, puis →$ouverts_apres) mais l appareil ne reprend pas son inscription d origine : $(poste_etat)"
 		return
 	fi
-	if [ "$ouverts" = aucun ]; then
-		ok_test I4 "l appareil retiré du service de gestion perd son tunnel (${etat#conteneur=}) et n'atteint plus la porte ; réinscrit par sa clé, il retrouve le tunnel"
+	if [ -z "$etat" ] && [ -z "$revient" ] && [ "$ouverts" = aucun ] && [ "$ouverts_apres" = aucun ]; then
+		ok_test I4 "retiré du service de gestion, l appareil perd son tunnel et n atteint plus la porte ; son client relancé ne le fait pas revenir (inscription à usage unique) ; il reprend ensuite son inscription d origine"
 	else
-		echec I4 "l appareil révoqué perd son tunnel, mais atteint encore la porte →$ouverts ($etat)"
+		echec I4 "à corriger :$etat$revient ; porte après le retrait →$ouverts, après le redémarrage du client →$ouverts_apres"
 	fi
 }
 

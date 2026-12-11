@@ -12,9 +12,11 @@
 # shared/management/http/api/types.gen.go et management/server/http/handlers) :
 #   Authorization: Token <jeton personnel>
 #   GET, POST      /api/groups                        {name, description?}
-#   GET, POST      /api/setup-keys                    {name, type, expires_in en secondes,
-#                                                        usage_limit, auto_groups, revoked}
-#   PUT            /api/setup-keys/{id}               {revoked, auto_groups}
+#   GET, POST      /api/setup-keys                    {name, type (« reusable » ou « one-off »),
+#                                                        expires_in en secondes,
+#                                                        usage_limit (0 : sans limite),
+#                                                        auto_groups, revoked}
+#   PUT, DELETE    /api/setup-keys/{id}               PUT : {revoked, auto_groups}
 #   GET            /api/groups?name=…  /api/peers?name=…   (filtre : nom exact)
 #   GET, POST      /api/networks                      {name, description}
 #   GET, POST      /api/networks/{id}/resources       {name, description, address, enabled, groups}
