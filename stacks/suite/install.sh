@@ -179,7 +179,7 @@ if [ "$FIDFH_ENV" = test ]; then
 	# La batterie crée trois salles et fait entrer trois invités à chaque passe,
 	# depuis l'unique appareil de test : en test seulement, ces deux limites
 	# passent à 60 par heure. En production, les valeurs de l'application restent.
-	docker compose exec -T backend "$PY" - "$nom" <<'PY' </dev/null
+	docker compose exec -T backend "$PY" - "$nom" <<'PY'
 import sys
 
 import frappe
