@@ -268,11 +268,23 @@ t_A8() {
 }
 
 t_A9() {
-	local mdp r1 r2 r3 site id mauvais=""
+	local mdp r1 r2 r3 site id retour mauvais=""
 	mdp=$(mot_de_passe_test keycloak)
 	site=$(fidfh_fqdn formations)
 	id=$(fidfh_fqdn id)
+	retour="https://$site/api/method/frappe.integrations.oauth2_logins.login_via_keycloak"
 	effacer_pots
+	# Un visiteur neuf, à la page de connexion, finit sur le formulaire de
+	# Keycloak. À jouer en premier : après une première tentative, le site garde
+	# sa page pendant une minute (témoin « fidfh_sso_attempt », garde anti-boucle
+	# de fidfh_sso) et ne renvoie plus.
+	r3=$(demande "$POT_B" "https://$site/login")
+	[[ "$r3" == *'"boucle": false'* && "$r3" == *'"formulaire_connexion": true'* ]] || mauvais="$mauvais visiteur-à-la-connexion(${r3:0:200})"
+	# Un retour falsifié (témoin inventé) est refusé, sans boucle ni session. Le
+	# code est celui de Frappe (non géré : 500, « KeyError »), d'où 4xx ou 5xx.
+	r3=$(demande "$POT_B" "$retour?code=x&state=y")
+	[[ "$r3" == *'"boucle": false'* && ( "$r3" == *'"code": 4'* || "$r3" == *'"code": 5'* ) ]] || mauvais="$mauvais retour-falsifié(${r3:0:160})"
+	connecte_comme "$POT_B" "$site" alice@fidfh.org && mauvais="$mauvais retour-falsifié(session-ouverte)"
 	se_connecter "$POT_A" "https://$site/courses" alice "$mdp" >/dev/null
 	connecte_comme "$POT_A" "$site" alice@fidfh.org || { effacer_pots; echec A9 "la connexion préalable a échoué"; return; }
 	# Frappe ferme la session du site et répond par un objet ; la page de
@@ -281,20 +293,18 @@ t_A9() {
 	# et rouvrirait une session sans mot de passe.
 	r1=$(deconnecter "$POT_A" "https://$site/courses")
 	[[ "$r1" == *'"trouve": true'* && "$r1" == *'"code": 200'* && "$r1" == *'"formulaire_confirmlogout": true'* ]] || mauvais="$mauvais déconnexion(${r1:0:220})"
-	[[ "$(demande "$POT_A" "https://$site/api/method/frappe.auth.get_logged_user" FIDFH_CHERCHER='Guest')" == *'"cherche": true'* ]] || mauvais="$mauvais session-du-site(ouverte)"
+	# La session du site est fermée : plus personne n'y est connecté. (Sans
+	# session, cette méthode répond 403, elle ne rend pas « Guest ».)
+	connecte_comme "$POT_A" "$site" alice@fidfh.org && mauvais="$mauvais session-du-site(ouverte)"
 	r2=$(envoie_formulaire "$POT_A" "https://$id/realms/$REALM_PUBLIC/protocol/openid-connect/logout?client_id=frappe_public&post_logout_redirect_uri=https%3A%2F%2F$site%2Flogin" confirmLogout)
 	[[ "$r2" == *'"trouve": true'* && "$r2" == *'"hote": "'"$site"'"'* ]] || mauvais="$mauvais confirmation-Keycloak(${r2:0:200})"
-	# La session de Keycloak est fermée : sa console de compte redemande le compte.
-	r3=$(demande "$POT_A" "https://$id/realms/$REALM_PUBLIC/account")
+	# La session de Keycloak est fermée : une demande d'autorisation, du même
+	# navigateur, redemande le compte au lieu de ramener un code. (La racine de
+	# sa console de compte ne convient pas : Keycloak la sert sans session.)
+	r3=$(demande "$POT_A" "https://$id/realms/$REALM_PUBLIC/protocol/openid-connect/auth?client_id=frappe_public&redirect_uri=https%3A%2F%2F$site%2Fapi%2Fmethod%2Ffrappe.integrations.oauth2_logins.login_via_keycloak&response_type=code&scope=openid%20profile%20email&state=batterie")
 	[[ "$r3" == *'"formulaire_connexion": true'* && "$r3" == *'"boucle": false'* ]] || mauvais="$mauvais session-Keycloak(rouverte : ${r3:0:200})"
-	# Cas limites : un retour sans état valable est refusé, sans boucle ; la
-	# page de connexion d'un visiteur finit sur le formulaire de Keycloak.
-	r3=$(demande "$POT_B" "https://$site/api/method/frappe.integrations.oauth2_logins.login_via_keycloak?code=x&state=y")
-	[[ "$r3" == *'"code": 4'* && "$r3" == *'"boucle": false'* ]] || mauvais="$mauvais retour-falsifié(${r3:0:160})"
-	r3=$(demande "$POT_B" "https://$site/login")
-	[[ "$r3" == *'"boucle": false'* && "$r3" == *'"formulaire_connexion": true'* ]] || mauvais="$mauvais visiteur-à-la-connexion(${r3:0:200})"
 	effacer_pots
-	[ -z "$mauvais" ] && ok_test A9 "déconnexion : session du site fermée, puis celle de Keycloak (confirmation donnée), le compte est redemandé ; retours falsifiés refusés sans boucle" || echec A9 "$mauvais"
+	[ -z "$mauvais" ] && ok_test A9 "déconnexion : session du site fermée, puis celle de Keycloak (confirmation donnée) — une demande d autorisation redemande le compte ; un visiteur neuf finit sur le formulaire ; retours falsifiés refusés, sans session ni boucle" || echec A9 "$mauvais"
 }
 
 # Les tests V (visio) sont dans visio.sh, chargé après celui-ci.
