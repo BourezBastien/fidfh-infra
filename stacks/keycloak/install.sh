@@ -38,6 +38,14 @@ if [ "$FIDFH_ENV" = test ]; then
 	env_secret KEYCLOAK_TEST_PASSWORD
 else
 	env_set KEYCLOAK_TEST_USERNAME ""
+	# En production, personne ne peut encore se connecter (les applications n'ont
+	# que la connexion par Keycloak, la console d'administration aussi) : un
+	# compte d'amorçage est créé dans le realm par configure-realm.sh — son mot
+	# de passe, tiré ici, est rangé dans ce .env (0600) et repris par la feuille
+	# des identifiants. Le vrai compte de l'administrateur, avec son adresse, se
+	# crée ensuite dans la console, par le VPN.
+	env_set KEYCLOAK_AMORCAGE_USERNAME bastien
+	env_secret KEYCLOAK_AMORCAGE_PASSWORD
 fi
 echo "  .env prêt"
 

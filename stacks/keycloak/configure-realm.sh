@@ -30,6 +30,13 @@
 #   KEYCLOAK_TEST_PASSWORD       son mot de passe (secret)
 #   KEYCLOAK_TEST_EMAIL          son adresse (défaut : <nom>@fidfh.org)
 #   KEYCLOAK_TEST_GROUPS         ses groupes, par chemin (ex. « /lms-student /formations »)
+#   KEYCLOAK_AMORCAGE_USERNAME   si non vide : compte d'amorçage de la production
+#                                ( créé au premier passage seul ; mot de passe
+#                                posé alors, à changer à la première connexion,
+#                                rôle realm-admin — les mises à jour ne le
+#                                retouchent pas, la valeur du .env devenant
+#                                obsolète après son premier changement )
+#   KEYCLOAK_AMORCAGE_PASSWORD   son mot de passe (secret)
 #
 # Le script n'affiche aucun secret. Le fichier de session, qui contient un
 # jeton d'administration, est effacé à la fin.
@@ -211,6 +218,41 @@ if [ -n "${KEYCLOAK_TEST_USERNAME:-}" ]; then
 			-s "realm=$KEYCLOAK_REALM" -s "userId=$uuid" -s "groupId=$id" -n >/dev/null
 	done
 	echo "  mot de passe posé, groupes : ${KEYCLOAK_TEST_GROUPS:-aucun}"
+fi
+
+# --- compte d'amorçage (production) ------------------------------------------
+# Sans lui, personne ne peut se connecter en production : les applications n'ont
+# que la connexion par Keycloak, et la console d'administration aussi. Il est
+# créé au premier passage seul (mot de passe et changement forcé posés alors) :
+# une mise à jour qui reposerait l'un ou l'autre rendrait la valeur du .env
+# fausse, ou reposerait un mot de passe déjà changé. La voie de secours reste
+# l'administrateur du realm master (mot de passe dans la feuille des
+# identifiants). Sans adresse e-mail : l'administrateur se créera son vrai
+# compte (avec son adresse) dans la console ; les comptes des utilisateurs
+# naissent au premier passage par Keycloak.
+if [ -n "${KEYCLOAK_AMORCAGE_USERNAME:-}" ]; then
+	[ -n "${KEYCLOAK_AMORCAGE_PASSWORD:-}" ] || die "KEYCLOAK_AMORCAGE_PASSWORD requis pour $KEYCLOAK_AMORCAGE_USERNAME"
+	if [ -z "$(trouver_uuid users "username=$KEYCLOAK_AMORCAGE_USERNAME")" ]; then
+		kc create users -r "$KEYCLOAK_REALM" \
+			-s "username=$KEYCLOAK_AMORCAGE_USERNAME" \
+			-s enabled=true \
+			-s firstName=Bastien -s lastName=Fidfh >/dev/null
+		[ -n "$(trouver_uuid users "username=$KEYCLOAK_AMORCAGE_USERNAME")" ] ||
+			die "compte $KEYCLOAK_AMORCAGE_USERNAME introuvable après sa création"
+		echo "compte d'amorçage $KEYCLOAK_AMORCAGE_USERNAME : créé"
+		# « --temporary » : le mot de passe se change à la première connexion.
+		kc set-password -r "$KEYCLOAK_REALM" --username "$KEYCLOAK_AMORCAGE_USERNAME" \
+			--new-password "$KEYCLOAK_AMORCAGE_PASSWORD" --temporary >/dev/null
+		# Administration du realm : le rôle composite du client realm-management
+		# (membres et groupes compris : c'est ce que la console sert à faire).
+		kc add-roles -r "$KEYCLOAK_REALM" \
+			--uusername "$KEYCLOAK_AMORCAGE_USERNAME" \
+			--cclientid realm-management \
+			--rolename realm-admin
+		echo "  mot de passe posé (à changer à la première connexion), rôle realm-admin"
+	else
+		echo "compte d'amorçage $KEYCLOAK_AMORCAGE_USERNAME : existe (ni mot de passe ni rôles retouchés)"
+	fi
 fi
 
 # --- contrôle ----------------------------------------------------------------
