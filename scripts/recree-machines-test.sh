@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # FIDFH — recrée les machines de test : détruit les VM demandées, les fait
-# recréer par la fabrique toutes en même temps, puis relance les rôles en deux
-# vagues. À lancer en root sur l'hôte Proxmox.
+# recréer par la fabrique toutes en même temps, puis relance les rôles en
+# trois vagues. À lancer en root sur l'hôte Proxmox.
 #
 #   scripts/recree-machines-test.sh [--arriere-plan] [rôle…]
 #
@@ -35,15 +35,17 @@
 #      espacés de 20 s, journaux fabrique-<rôle>-test.log) : aucune
 #      dépendance entre machines — chacune a son préseed rendu, son port de
 #      service et son journal (vm-create.sh) ;
-#   B. les rôles en deux vagues. L'ordre est vérifié dans les piles (ce que
+#   B. les rôles en trois vagues. L'ordre est vérifié dans les piles (ce que
 #      chaque install.sh lit dans /opt/fidfh/.secrets.env, alimenté par les
 #      fichiers que role.sh rapporte de .secrets-export.env), pas deviné :
-#        1. keycloak, vpn, sfu, proxy — les seuls qui DÉCLARENT des secrets
-#           pour les autres (keycloak : SSO_PUBLIC_FRAPPE et SSO_PUBLIC_DRUPAL
-#           ; vpn : SSO_INTERNE_* et la clé de mise en route « pour-poste »
-#           ; sfu : SFU_SECRET pour la pile suite de la zone publique) et
-#           les deux autorités locales dont dépend le faisceau de confiance
-#           (la racine est relevée à la fin de leur passage) ;
+#        1. keycloak, vpn, sfu — ceux qui DÉCLARENT des secrets pour les
+#           autres (keycloak : SSO_PUBLIC_FRAPPE et SSO_PUBLIC_DRUPAL ; vpn :
+#           SSO_INTERNE_* et la clé de mise en route « pour-poste » ; sfu :
+#           SFU_SECRET pour la pile suite de la zone publique) ;
+#        1b. proxy — son contrôle va par Cloudflare jusqu'à Keycloak (le nom
+#           « id » doit répondre) : lancé en même temps que keycloak, il
+#           échouait sur une machine neuve (vu le 2026-12-11 : « test-id par
+#           Cloudflare : code 502 ») ;
 #        2. frappe (SSO_PUBLIC_FRAPPE, SFU_SECRET, racine du proxy), drupal
 #           (SSO_PUBLIC_DRUPAL), frappe-int et drupal-int (SSO_INTERNE_*
 #           du vpn, racine du vpn), monitoring (SSO_INTERNE_GRAFANA du vpn),
@@ -51,8 +53,10 @@
 #           par un rôle de cette même vague ; le contrôle du poste ne sonde
 #           que le routage du tunnel (le vpn, première vague), pas les
 #           applications ; celui du vpn ne fait que des avertissements sur ce
-#           qui dépend du proxy.
-#      Une fabrique qui a échoué n'empêche pas la vague : role.sh recrée la
+#           qui dépend du proxy. Les deux autorités locales (proxy, vpn)
+#           terminent avant : leurs racines, relevées à la fin de leur
+#           passage, sont dans le faisceau qu'apporte role.sh à cette vague.
+#      Une fabrique qui a échoué n'empêche pas les vagues : role.sh recrée la
 #      VM manquante de son côté.
 # Le journal de chaque rôle : /root/fidfh/logs/<rôle>-test.log ; le bilan dit
 # quels rôles finissent « ROLE … : OK » et sort en erreur sinon. Son propre
@@ -305,9 +309,13 @@ for role in "${DEMANDES[@]}"; do
 	fi
 done
 
-# --- B. Rôles en deux vagues -------------------------------------------------------
-etape "B. Relance des rôles en deux vagues"
-vague keycloak vpn sfu proxy
+# --- B. Rôles en trois vagues -------------------------------------------------------
+etape "B. Relance des rôles en trois vagues"
+vague keycloak vpn sfu
+# Le contrôle du proxy va par Cloudflare jusqu'à Keycloak (check.sh de la pile
+# proxy : « <nom de id> par Cloudflare ») : lancé dans la vague de keycloak,
+# il trouvait le service arrêté et échouait (code 502).
+vague proxy
 vague frappe drupal frappe-int drupal-int monitoring poste
 
 # --- Bilan -------------------------------------------------------------------------
