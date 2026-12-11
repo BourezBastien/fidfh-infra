@@ -175,10 +175,12 @@ done
 if [ "$FIDFH_ENV" = test ]; then
 	etape "Limites de débit des essais (batterie : plusieurs salles et invités par passe)"
 	# Suite limite la création de salle et l'entrée d'un invité à 10 par heure
-	# et par IP (documents Rate Limit posés à l'installation de l'application).
-	# La batterie crée trois salles et fait entrer trois invités à chaque passe,
-	# depuis l'unique appareil de test : en test seulement, ces deux limites
-	# passent à 60 par heure. En production, les valeurs de l'application restent.
+	# et par IP, la prévision d'une salle à 10 par minute et l'accès d'un
+	# invité à 10 par cinq minutes (documents Rate Limit posés à l'installation
+	# de l'application). La batterie crée trois salles, fait entrer trois
+	# invités et charge leurs pages à ce rythme, depuis l'unique appareil de
+	# test : en test seulement, ces quatre limites passent à 60 par fenêtre.
+	# En production, les valeurs de l'application restent.
 	docker compose exec -T backend "$PY" - "$nom" <<'PY'
 import sys
 
@@ -189,6 +191,8 @@ frappe.connect()
 for chemin in (
 	"suite.meet.api.meeting.create",
 	"suite.meet.api.meeting.join_meeting_as_guest",
+	"suite.meet.api.meeting.get_public_meeting_preview",
+	"suite.meet.api.meeting.check_meeting_access",
 ):
 	for nom in frappe.get_all("Rate Limit", filters={"method_path": chemin}, pluck="name"):
 		doc = frappe.get_doc("Rate Limit", nom)
@@ -199,7 +203,7 @@ for chemin in (
 frappe.db.commit()
 frappe.destroy()
 PY
-	ok "limites de débit des essais : 60 par heure (création, entrée d un invité)"
+	ok "limites de débit des essais : 60 par fenêtre (création, invités, prévision, accès)"
 fi
 
 etape "Contrôles"
