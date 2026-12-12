@@ -1,10 +1,24 @@
 #!/usr/bin/env python3
-"""NetBird — jeton personnel du compte de test, sans navigateur (test seulement).
+"""NetBird — jeton personnel d'un compte, sans navigateur.
 
-En production, la première connexion d'un administrateur au tableau de bord se
-fait dans un navigateur, et le jeton personnel s'y crée. En environnement de
-test, personne ne s'y connecte : ce script fait la même chose que le tableau de
-bord, avec le compte de test « alice » (créé par configure-realm.sh).
+En environnement de test, personne ne se connecte au tableau de bord : ce
+script fait la même chose que lui, avec le compte de test « alice » (créé par
+configure-realm.sh).
+
+En production, il sert à l'amorçage : la première connexion, qui crée le
+domaine NetBird et en fait l'administrateur, se fait avec le compte d'amorçage
+du realm interne (install.sh). Le compte, son mot de passe, le nom et la durée
+du jeton sont alors donnés par l'environnement :
+
+  NETBIRD_LOGIN                 le compte (défaut : alice)
+  NETBIRD_LOGIN_PASSWORD_KEY    la clé du .env qui porte son mot de passe
+                                (défaut : TEST_ALICE_PASSWORD)
+  NETBIRD_TOKEN_NAME            le nom du jeton personnel (défaut : fidfh-test)
+  NETBIRD_TOKEN_DAYS            sa durée en jours (défaut : 1)
+
+Une page de connexion qui revient trois fois de suite est un formulaire que ce
+script ne sait pas remplir (vue à l'amorçage de production : la fiche à
+compléter d'un compte sans adresse) : il s'arrête en le disant.
 
   1. connexion de « alice » à Keycloak Interne par le chemin public (le proxy
      de la DMZ) : code d'autorisation et PKCE, rappel sur l'adresse de la ligne
@@ -49,8 +63,15 @@ PORT_RESEAU = 53000
 # est une coutume d'Auth0 : Keycloak Interne ne le connaît pas et refuse toute
 # la demande (« invalid_scope ») — vu au rodage.
 SCOPES = "openid profile email offline_access"
-NOM_JETON = "fidfh-test"
-DUREE_JETON = 1  # en jours (1 à 365, spec de l'API) : le temps du rodage
+LOGIN = os.environ.get("NETBIRD_LOGIN", "alice")
+CLE_MOT_DE_PASSE = os.environ.get("NETBIRD_LOGIN_PASSWORD_KEY", "TEST_ALICE_PASSWORD")
+NOM_JETON = os.environ.get("NETBIRD_TOKEN_NAME", "fidfh-test")
+try:
+    DUREE_JETON = int(os.environ.get("NETBIRD_TOKEN_DAYS", "1"))
+except ValueError:
+    arreter("NETBIRD_TOKEN_DAYS n'est pas un nombre de jours")
+if not 1 <= DUREE_JETON <= 365:  # bornes de l'API (spec de NetBird)
+    arreter("NETBIRD_TOKEN_DAYS doit être entre 1 et 365 jours")
 ETAPES_MAX = 12
 
 
@@ -101,7 +122,7 @@ def secret_du_dotenv(nom):
     arreter("%s absent du .env de la pile" % nom)
 
 
-MOT_DE_PASSE = secret_du_dotenv("TEST_ALICE_PASSWORD")
+MOT_DE_PASSE = secret_du_dotenv(CLE_MOT_DE_PASSE)
 
 
 class ConnexionPublique(http.client.HTTPSConnection):
@@ -209,6 +230,8 @@ courante = decouverte["authorization_endpoint"] + "?" + urllib.parse.urlencode({
 })
 methode, corps = "GET", None
 code = None
+empreinte_precedente = None
+repetitions = 0
 for etape in range(ETAPES_MAX):
     etat, entetes, brut = ouvrir(courante, methode, corps, {"Content-Type": FORMULAIRE})
     if etat in (301, 302, 303, 307, 308):
@@ -250,8 +273,18 @@ for etape in range(ETAPES_MAX):
         etape + 1, chemin_de(courante), len(formulaires), ", ".join(champs),
         ", envoi vers " + chemin_de(urllib.parse.urljoin(courante, html.unescape(action.group(1)))),
         ", avis « %s »" % " ".join(avis.group(1).split()) if avis else ""))
+    # Une page qui revient, champs identiques : un envoi que Keycloak refuse
+    # (un formulaire à remplir autrement). Deux refus suffisent pour le dire.
+    empreinte_page = (chemin_de(courante), tuple(sorted(champs)))
+    if empreinte_page == empreinte_precedente:
+        repetitions += 1
+    else:
+        repetitions, empreinte_precedente = 0, empreinte_page
+    if repetitions >= 2:
+        arreter("la page %s revient : envoi refusé par Keycloak (mot de passe refusé, ou formulaire [%s] à remplir autrement)" % (
+            chemin_de(courante), ", ".join(champs)))
     if "username" in champs:
-        champs["username"], champs["password"] = "alice", MOT_DE_PASSE
+        champs["username"], champs["password"] = LOGIN, MOT_DE_PASSE
     courante = urllib.parse.urljoin(courante, html.unescape(action.group(1)))
     methode, corps = "POST", formulaire(champs)
 if not code:
@@ -274,6 +307,10 @@ etat, _, brut = api("GET", "/api/users/current", acces)
 if etat != 200:
     arreter("API de gestion NetBird avec le jeton de connexion : code %s" % etat)
 identifiant = json.loads(brut)["id"]
+# L'identifiant vient d'une réponse : il n'entre dans un chemin d'API que s'il
+# a la forme attendue (un UUID : lettres hexadécimales et tirets, 36 caractères).
+if not isinstance(identifiant, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", identifiant):
+    arreter("l'API de gestion ne rend pas un identifiant de compte attendable")
 etat, _, brut = api("POST", "/api/users/%s/tokens" % identifiant, acces,
                     {"name": NOM_JETON, "expires_in": DUREE_JETON})
 if etat != 200:

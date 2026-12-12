@@ -41,11 +41,14 @@
 #   SSO_INTERNE_NETBIRD       secret du client netbird_backend    obligatoire, secret
 #   TEST_ALICE_EMAIL, TEST_ALICE_PASSWORD                        environnement de test
 #   KEYCLOAK_AMORCAGE_USERNAME   si non vide : compte d'amorçage de la production
-#                                (créé au premier passage seul, mot de passe à
-#                                changer à la première connexion, groupes
-#                                formations et supervision ; les mises à jour ne
-#                                le retouchent pas)
+#                                (créé au premier passage ; son mot de passe et
+#                                sa fiche sont réglés à sa création, puis tant que
+#                                KEYCLOAK_AMORCAGE_A_REGLER vaut 1, jamais ensuite)
 #   KEYCLOAK_AMORCAGE_PASSWORD   son mot de passe (secret)
+#   KEYCLOAK_AMORCAGE_EMAIL      son adresse (attribut requis du profil) : écrit
+#                                par install.sh, ou posé par l'hôte
+#   KEYCLOAK_AMORCAGE_A_REGLER   1 : l'amorçage de NetBird n'est pas fini, le
+#                                compte est remis en état de le faire
 #
 # Le script n'affiche aucun secret. Le fichier de session, qui contient un
 # jeton d'administration, est effacé à la fin.
@@ -316,27 +319,53 @@ fi
 # Sans lui, personne ne peut se connecter : les applications internes n'ont que
 # la connexion par Keycloak, le tableau de bord NetBird aussi — et c'est la
 # première connexion à celui-ci qui crée le domaine NetBird et en fait
-# l'administrateur. Créé au premier passage seul : une mise à jour qui
-# reposerait le mot de passe rendrait la valeur du .env fausse, ou reposerait un
-# mot de passe déjà changé. Sans adresse e-mail : l'administrateur se créera son
-# vrai compte (avec adresse) ensuite, dans la console Keycloak Public ou Interne
-# (par le VPN). La voie de secours reste l'administrateur du realm master.
+# l'administrateur. Install.sh la fait lui-même, sans navigateur (jeton-admin.py).
+# Ce compte n'a qu'une adresse technique, au nom du service : l'administrateur
+# se créera son vrai compte (avec son adresse) ensuite, dans la console
+# Keycloak Public ou Interne (par le VPN). La voie de secours reste
+# l'administrateur du realm master.
+#
+# Le compte est réglé à sa création, puis à chaque passage tant que l'amorçage
+# de NetBird n'est pas fini (KEYCLOAK_AMORCAGE_A_REGLER, écrit par install.sh
+# quand le pair de routage n'a pas sa clé) : son mot de passe est remis à la
+# valeur du .env et rien n'est exigé de lui à la connexion. Un amorçage
+# interrompu se reprend ainsi d'un passage neuf ; fini, le compte garde le mot
+# de passe du .env, comme les autres comptes d'administration, et
+# l'administrateur le change quand il le veut.
 if [ -n "${KEYCLOAK_AMORCAGE_USERNAME:-}" ]; then
 	[ -n "${KEYCLOAK_AMORCAGE_PASSWORD:-}" ] || die "KEYCLOAK_AMORCAGE_PASSWORD requis pour $KEYCLOAK_AMORCAGE_USERNAME"
-	if [ -z "$(uuid_ou_vide users -r "$KEYCLOAK_REALM" -q "username=$KEYCLOAK_AMORCAGE_USERNAME" -q "exact=true" --fields id)" ]; then
+	amorcage=$(uuid_ou_vide users -r "$KEYCLOAK_REALM" -q "username=$KEYCLOAK_AMORCAGE_USERNAME" -q "exact=true" --fields id)
+	if [ -z "$amorcage" ]; then
 		kc create users -r "$KEYCLOAK_REALM" \
 			-s "username=$KEYCLOAK_AMORCAGE_USERNAME" \
 			-s enabled=true \
 			-s firstName=Bastien -s lastName=Fidfh
-		[ -n "$(uuid_ou_vide users -r "$KEYCLOAK_REALM" -q "username=$KEYCLOAK_AMORCAGE_USERNAME" -q "exact=true" --fields id)" ] ||
-			die "compte $KEYCLOAK_AMORCAGE_USERNAME introuvable après sa création"
+		amorcage=$(uuid_ou_vide users -r "$KEYCLOAK_REALM" -q "username=$KEYCLOAK_AMORCAGE_USERNAME" -q "exact=true" --fields id)
+		[ -n "$amorcage" ] || die "compte $KEYCLOAK_AMORCAGE_USERNAME introuvable après sa création"
 		echo "compte d'amorçage $KEYCLOAK_AMORCAGE_USERNAME : créé"
-		# « --temporary » : le mot de passe se change à la première connexion.
-		kc set-password -r "$KEYCLOAK_REALM" --username "$KEYCLOAK_AMORCAGE_USERNAME" \
-			--new-password "$KEYCLOAK_AMORCAGE_PASSWORD" --temporary
-		echo "  mot de passe posé (à changer à la première connexion)"
+		regler=true
+	elif [ "${KEYCLOAK_AMORCAGE_A_REGLER:-}" = 1 ]; then
+		echo "compte d'amorçage $KEYCLOAK_AMORCAGE_USERNAME : existe, l'amorçage de NetBird n'est pas fini"
+		regler=true
 	else
-		echo "compte d'amorçage $KEYCLOAK_AMORCAGE_USERNAME : existe (ni mot de passe ni groupes retouchés)"
+		echo "compte d'amorçage $KEYCLOAK_AMORCAGE_USERNAME : existe (mot de passe et fiche non retouchés)"
+		regler=false
+	fi
+	if $regler; then
+		# L'option de set-password est « --new-password » (Admin CLI).
+		kc set-password -r "$KEYCLOAK_REALM" --username "$KEYCLOAK_AMORCAGE_USERNAME" \
+			--new-password "$KEYCLOAK_AMORCAGE_PASSWORD"
+		# Rien d'exigé à la connexion. Par défaut, un compte neuf doit changer
+		# son mot de passe puis compléter sa fiche, qui exige une adresse : la
+		# première connexion de production s'y est arrêtée (2026-12-12). L'adresse
+		# est un attribut requis du profil ; la sienne est technique, marquée
+		# vérifiée — ce compte n'a pas de boîte.
+		courriel=()
+		if [ -n "${KEYCLOAK_AMORCAGE_EMAIL:-}" ]; then
+			courriel=(-s "email=$KEYCLOAK_AMORCAGE_EMAIL" -s emailVerified=true)
+		fi
+		kc update "users/$amorcage" -r "$KEYCLOAK_REALM" "${courriel[@]}" -s 'requiredActions=[]'
+		echo "  mot de passe : celui du .env ; rien d'exigé à la connexion"
 	fi
 fi
 

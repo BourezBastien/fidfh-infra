@@ -44,47 +44,53 @@ valeurs sensibles : ne pas l'enregistrer, ne pas le coller dans une
 conversation. On y trouve, par machine, la phrase de passe LUKS de secours et
 le mot de passe console de `bastien` ; par pile, ses comptes
 d'administration : les deux Keycloak (administrateur du realm `master`, et le
-compte d'amorçage `bastien` du realm, à changer à la première connexion), le
-« Administrator » de chaque site Frappe, l'utilisateur 1 de chaque Drupal,
-l'administrateur de Grafana.
+compte d'amorçage `bastien` du realm), le « Administrator » de chaque site
+Frappe, l'utilisateur 1 de chaque Drupal, l'administrateur de Grafana.
 
 Les comptes d'amorçage `bastien` des deux Keycloak existent pour casser le
-cercle : sans eux, personne ne peut se connecter. Leur mot de passe noté ici
-ne vaut qu'avant le changement forcé de la première connexion. Votre **vrai**
-compte (avec votre adresse) et ceux de vos clients se créent ensuite dans la
-console de Keycloak Public — par le VPN —, jamais par l'infrastructure.
+cercle : sans eux, personne ne peut se connecter. Celui de Keycloak Public
+change son mot de passe à sa première connexion (à la console, par le VPN) ;
+celui de Keycloak Interne garde celui de la feuille : la commande de la
+machine « vpn » s'en est servie pour amorcer NetBird, et il reste
+l'administrateur du domaine NetBird. Votre **vrai** compte (avec votre
+adresse) et ceux de vos clients se créent ensuite dans la console de
+Keycloak Public — par le VPN —, jamais par l'infrastructure.
 
 ## Le deuxième geste : la double authentification de l'interface Proxmox
 
 Dans un navigateur : `https://213.246.57.151:8006`, utilisateur
 `bastien@pam`, mot de passe lu sur l'hôte dans `/root/fidfh/secrets.txt`
-(à lire en SSH, à garder dans votre gestionnaire, puis à supprimer du
-fichier). Listes des utilisateurs → **TFA** → ajouter **TOTP** (scanner le QR
+(à lire en SSH, à garder dans votre gestionnaire ; le fichier ne sert plus
+une fois la double authentification en place — dites-le à l'infrastructure,
+qui l'efface). Listes des utilisateurs → **TFA** → ajouter **TOTP** (scanner le QR
 avec l'application d'authentification) et les clés de récupération.
 
 ## Le troisième geste : NetBird, le VPN de l'administration
 
-1. Dans un navigateur, ouvrez `https://vpn.fidfh.org` et connectez-vous avec
-   le compte d'amorçage `bastien` (realm interne ; le mot de passe provisoire
-   vient de la feuille des identifiants, et Keycloak le fait changer à la
-   première connexion). **Ce premier connecté devient l'administrateur du
-   domaine NetBird** : soyez ce premier.
-2. Dans le tableau de bord : Settings → Personal access tokens → Create (un
-   jour suffit), et copiez le jeton.
-3. Lancez la commande, qui demande le jeton en saisie masquée, pose les clés
-   de mise en route, les réseaux et les politiques, et attend que le routeur
-   du VPN soit connecté :
+L'infrastructure a fait la première connexion au tableau de bord NetBird : au
+déploiement de la machine « vpn », elle s'y connecte avec le compte d'amorçage
+`bastien`, sans navigateur — ce qui crée le domaine NetBird, en fait son
+administrateur, et pose les clés de mise en route, les réseaux, les politiques
+et la résolution des noms internes. Il ne reste qu'à inscrire vos appareils.
+La commande affiche la clé d'inscription « fidfh » (valable 30 jours) et la
+marche :
 
    ```bash
    bash scripts/prod-depuis-le-poste.sh netbird
    ```
 
-4. La commande affiche alors la clé d'inscription « fidfh » (valable 30
-   jours) et la marche : installer le client NetBird (`netbird.io/downloads`)
-   sur votre PC et votre téléphone, « Login with setup key », coller la clé.
-   Vos appareils atteignent alors les noms internes (`suite`, `messagerie`,
-   `intranet`, `monitoring`) et l'hôte Proxmox (SSH et console), et vous
-   accédez aux consoles des deux Keycloak (réservées au VPN).
+Installer le client NetBird (`netbird.io/downloads`) sur votre PC et votre
+téléphone, « Login with setup key », coller la clé. Vos appareils atteignent
+alors les noms internes (`suite`, `messagerie`, `intranet`, `monitoring`) et
+l'hôte Proxmox (SSH et console), et vous accédez aux consoles des deux Keycloak
+(réservées au VPN).
+
+Le compte `bastien` reste l'administrateur du domaine NetBird (tableau de bord
+`https://vpn.fidfh.org`, mot de passe de la feuille des identifiants). Votre
+vrai compte se crée ensuite dans la console de Keycloak Public — par le VPN —,
+jamais par l'infrastructure. Pour remplacer la clé d'inscription avant son
+terme : c'est à demander à l'infrastructure (une clé ne se lit qu'à sa
+création).
 
 ## Le quatrième geste : les alertes (e-mail et Discord)
 

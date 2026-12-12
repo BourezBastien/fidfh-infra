@@ -43,7 +43,7 @@ command -v curl >/dev/null || die "curl est requis"
 command -v python3 >/dev/null || die "python3 est requis"
 NETBIRD_DOMAIN=$(env_get NETBIRD_DOMAIN)
 API="http://$(env_get FIDFH_IP_DMZ):8080/api"
-[ -n "${NETBIRD_PAT:-}" ] || die "jeton absent (NETBIRD_PAT) : le créer dans le tableau de bord (Settings → Personal access tokens)"
+[ -n "${NETBIRD_PAT:-}" ] || die "jeton absent (NETBIRD_PAT) : en production, relancer la commande de la machine « vpn » (elle se connecte et le tire) ; à la main, le créer dans le tableau de bord (Settings → Personal access tokens)"
 
 # api MÉTHODE CHEMIN [CORPS] : appelle l'API de gestion avec le jeton. Rend sur
 # sa sortie le code HTTP puis le corps, chacun en ligne.

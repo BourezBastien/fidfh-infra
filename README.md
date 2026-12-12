@@ -115,54 +115,33 @@ sur tous les scripts, contrôle les fichiers Compose (clés en double, variables
 non déclarées, rendu) et rejoue les 22 contrôles du script DNS. Elle construit
 aussi les images quand leur dossier change.
 
-## État (2026-12-11)
+## État (2026-12-12)
 
-Les commandes des machines de test passent dans l'ordre : deuxième passe
-complète des neuf le 2026-12-10 (181 lignes « OK », durcissement des machines
-compris), visio, appareil de test et batterie arrivés depuis. Chaque pile
-contrôle son service de bout en bout à chaque passage : redirection vers
-Keycloak, inscription et mot de passe fermés, trajet complet par l'inverseur,
-résolution des noms internes, machines supervisées.
+**La production est en service depuis le 2026-12-12** : les neuf machines de
+production servent `id`, `extranet`, `formations`, `chat`, `visio`, `sfu` et
+`vpn` en `fidfh.org`, et l'interne par le VPN (`intranet`, `suite`,
+`messagerie`, `monitoring`). Les machines de test sont détruites et leurs noms
+retirés de la zone.
+
+Avant la bascule, la batterie complète (`tests/batterie/`, 39 tests —
+`tests/README.md`) a passé deux fois de suite à 39/39, sur machines de test
+détruites et recréées de zéro, autour d'un redémarrage de l'hôte ; en
+production, le même redémarrage de l'hôte puis les contrôles essentiels ont été
+rejoués. Chaque pile contrôle son service de bout en bout à chaque passage :
+redirection vers Keycloak, inscription et mot de passe fermés, trajet complet
+par l'inverseur, résolution des noms internes, machines supervisées. R1 et R2
+se jouent depuis le poste (`tests/batterie/depuis-le-poste.sh`) ; les tests V
+de la visio avec les navigateurs automatisés (`tests/batterie/visio.sh`), qui
+n'existent qu'en test.
 
 Chaque machine est chiffrée (LUKS2, volumes logiques par-dessus) et déverrouillée
 au démarrage par le Tang de l'hôte : une VM arrêtée franchement et redémarrée
-seule revient en 40 secondes, sans que personne tape la phrase de passe.
+seule revient en 40 secondes, sans que personne tape la phrase de passe. Le
+joker `*.fidfh.org` se demande par défi DNS-01 avec le jeton Cloudflare : il
+est reconnu de tous les navigateurs.
 
-**En test, depuis le 2026-12-11 :**
-
-- **Cloudflare est en place** : le jeton est sur l'hôte, les noms de test sont
-  publiés dans la zone et proxifiés (`dns/records.test.json` ; le SFU et le
-  VPN restent en direct, sans proxy : WebSockets et UDP). Le certificat du
-  joker `*.fidfh.org` se demande par défi DNS-01 : il est reconnu de tous, il
-  n'y a plus d'autorité locale à installer sur les navigateurs.
-- **La visio et la Suite sont déployées** : la visio publique
-  (`test-visio.fidfh.org`) sur la VM Frappe de la DMZ, en second banc — image
-  `fidfh-suite`, Frappe de développement + Suite, sortie du même
-  `images/frappe/Containerfile` —, son SFU sur sa VM ; en interne, la Suite
-  (`test-suite.fidfh.org`, la visio sous `/meet`) et son SFU sur la VM Frappe
-  interne. Le détail est dans `stacks/suite/SUITE-MEET.md`.
-- **L'appareil de test est là** : la VM `test-poste`, un ordinateur inscrit au
-  VPN posé dans la DMZ, d'où la batterie éprouve le réseau interne (tests I).
-  Sa pile porte aussi les navigateurs automatisés de la visio.
-- **La batterie existe** (`tests/batterie/`, 39 tests — `tests/README.md`) :
-  ses premiers passages ont déjà servi ; les défauts trouvés et leurs
-  correctifs sont consignés dans `docs/decisions.md`.
-
-Vérifié depuis l'extérieur, par l'adresse publique : TLS servi pour chaque
-nom, HTTP renvoyé vers HTTPS, redirection vers Keycloak sur les sites publics,
-consoles d'administration de Keycloak refusées hors VPN.
-
-Pas encore là :
-
-- **Une passe complète de la batterie à 39/39**, deux fois de suite, sur
-  machines détruites et recréées de zéro (`scripts/recree-machines-test.sh`).
-  R1 et R2 se jouent depuis le poste (`tests/batterie/depuis-le-poste.sh`) ;
-  les tests V de la visio se jouent avec les navigateurs automatisés
-  (`tests/batterie/visio.sh`).
-- **Les notifications de production** : en test, les alertes vont aux puits de
-  réception de la pile de supervision (le test M4 compte ce qu'ils reçoivent) ;
-  pour la production, les paramètres SMTP et le webhook Discord restent à
-  remplir (`stacks/monitoring/.env.example`).
-
-Chaque défaut rencontré sur ces machines, et sa source, est consigné dans
-`docs/decisions.md`.
+Ce qui reste à l'administrateur tient dans `docs/production.md` : la double
+authentification de l'interface Proxmox, l'inscription de ses appareils au
+VPN, les destinataires des alertes (SMTP, Discord) et la rotation du jeton
+Cloudflare. Chaque défaut rencontré sur ces machines, et sa source, est
+consigné dans `docs/decisions.md`.

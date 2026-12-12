@@ -119,13 +119,13 @@ conteneur signal "running sans"
 conteneur relay "running sans"
 conteneur dashboard "running sans"
 conteneur dns "running sans"
-# Le pair de routage : sans clé de mise en route (en production, avant le geste
-# de l'administrateur), il est signalé sans être compté — le reste de la pile
-# est alors contrôlé, et role.sh rapporte ses secrets ; avec sa clé, il doit
-# tourner et être connecté (section 5).
+# Le pair de routage : sans clé de mise en route (l'amorçage de NetBird n'a pas
+# abouti : le journal d'install.sh dit pourquoi), il est signalé sans être
+# compté — le reste de la pile est alors contrôlé, et role.sh rapporte ses
+# secrets ; avec sa clé, il doit tourner et être connecté (section 5).
 CLE_ROUTEUR=$(env_get NETBIRD_ROUTEUR_KEY)
 if [ -z "$CLE_ROUTEUR" ]; then
-	avertissement "pair de routage sans clé de mise en route (NETBIRD_ROUTEUR_KEY) : setup-key.sh reste à faire ; le VPN ne route rien."
+	avertissement "pair de routage sans clé de mise en route (NETBIRD_ROUTEUR_KEY) : l'amorçage de NetBird n'a pas abouti, relancer la commande de la machine ; le VPN ne route rien."
 else
 	conteneur routeur "running sans"
 fi

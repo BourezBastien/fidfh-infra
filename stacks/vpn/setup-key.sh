@@ -7,11 +7,14 @@
 # domaine NetBird, et seule une personne connectée peut créer le jeton qui
 # appelle son API ensuite.
 #
-# La marche la plus courte (trois clics) :
+# En production, install.sh fait lui-même cette première connexion (compte
+# d'amorçage, sans navigateur : jeton-admin.py) puis lance ce script avec le
+# jeton d'un jour qu'il tire : aucun geste. À la main, pour reprendre ou
+# refaire :
 #   1. https://<nom public de la VM> : se connecter (le compte devient
 #      administrateur du domaine NetBird) ;
 #   2. Settings → Personal access tokens → Create token (un jour suffit) ;
-#   3. dans la VM :  NETBIRD_PAT=<jeton> ./setup-key.sh
+#   3. dans la VM :  ./setup-key.sh   (le jeton y est demandé, saisie masquée)
 #
 #      ./setup-key.sh                   le jeton est demandé, saisie masquée
 #      ./setup-key.sh --nouvelle-cle    une autre clé pour le routeur
@@ -22,7 +25,7 @@
 #   - clés de mise en route réutilisables → .env, jamais affichées. Pour la
 #     lire : /usr/bin/grep '^NETBIRD_SETUP_KEY=' .env
 #       « fidfh-routeur » (un an, groupe fidfh-routeurs) → NETBIRD_ROUTEUR_KEY
-#       « fidfh » (30 jours, les appareils de test)       → NETBIRD_SETUP_KEY
+#       « fidfh » (30 jours, les appareils à inscrire) → NETBIRD_SETUP_KEY
 #     Le tableau de bord ne montre une clé qu'à sa création. Une clé de ce nom
 #     qui existe déjà sans être dans le .env est révoquée et remplacée pour le
 #     routeur (personne ne le sert), demandée pour « fidfh » (la révoquer à la

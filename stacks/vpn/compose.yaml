@@ -145,9 +145,13 @@ services:
       # Utilisateur de test : seulement quand FIDFH_ENV vaut test.
       TEST_ALICE_EMAIL: ${TEST_ALICE_EMAIL:-}
       TEST_ALICE_PASSWORD: ${TEST_ALICE_PASSWORD:-}
-      # Compte d'amorçage : seulement en production (les deux vides en test).
+      # Compte d'amorçage : seulement en production (les trois vides ou nuls en test).
       KEYCLOAK_AMORCAGE_USERNAME: ${KEYCLOAK_AMORCAGE_USERNAME:-}
       KEYCLOAK_AMORCAGE_PASSWORD: ${KEYCLOAK_AMORCAGE_PASSWORD:-}
+      KEYCLOAK_AMORCAGE_EMAIL: ${KEYCLOAK_AMORCAGE_EMAIL:-}
+      # 1 tant que l'amorçage de NetBird n'est pas fini (install.sh) : le compte
+      # est alors remis en état de le faire, à chaque passage.
+      KEYCLOAK_AMORCAGE_A_REGLER: ${KEYCLOAK_AMORCAGE_A_REGLER:-0}
     volumes:
       - ./configure-realm.sh:/travail/configure-realm.sh:ro
     depends_on:

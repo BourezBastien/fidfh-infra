@@ -12,11 +12,10 @@
 #   alertes       SMTP (o2switch) et webhook Discord de la supervision : posés
 #                 sur l'hôte, la pile monitoring relancée, une alerte d'essai
 #                 envoyée (à chercher dans la boîte mail et sur Discord) ;
-#   netbird       le jeton personnel NetBird (créé dans le tableau de bord
-#                 après la première connexion) : apporté à la VM du VPN par
-#                 l'entrée standard, setup-key.sh joué, le rôle vpn relancé
-#                 (le pair de routage y est attendu connecté), puis la marche
-#                 d'inscription des appareils, la clé « fidfh » affichée ;
+#   netbird       la clé d'inscription NetBird « fidfh » des appareils, et la
+#                 marche pour l'utiliser ; l'amorçage du domaine (première
+#                 connexion, clés, réseaux, politiques) est fait par la
+#                 commande de la machine « vpn » ;
 #   cloudflare    rotation du jeton Cloudflare : l'ancien gardé à part sur
 #                 l'hôte, le nouveau posé, la zone relue, les deux piles à
 #                 certificats (proxy, vpn) relancées ; puis l'ancien jeton se
@@ -275,7 +274,7 @@ montrer "compte d'amorçage du realm fidfh-public (login bastien ; à changer à
 echo
 echo "[VPN, Keycloak Interne — https://$(fidfh_fqdn vpn), VM $ip_vpn]"
 montrer "administrateur du realm master (login admin)" "$(cle_de vpn KEYCLOAK_ADMIN_PASSWORD "$ip_vpn")"
-montrer "compte d'amorçage du realm fidfh-interne (login bastien ; à changer à la première connexion ; c'est lui qui fait la première connexion NetBird)" "$(cle_de vpn KEYCLOAK_AMORCAGE_PASSWORD "$ip_vpn")"
+	montrer "compte d'amorçage du realm fidfh-interne (login bastien ; administrateur du domaine NetBird : la première connexion y est faite par la commande de la machine « vpn » ; mot de passe à changer quand vous le souhaitez)" "$(cle_de vpn KEYCLOAK_AMORCAGE_PASSWORD "$ip_vpn")"
 echo
 echo "[Frappe de la DMZ — VM $ip_frappe]"
 montrer "compte Administrator du site $(fidfh_fqdn formations)" "$(cle_de frappe ADMIN_PASSWORD "$ip_frappe")"
@@ -295,11 +294,13 @@ echo
 echo "[Supervision — VM $ip_monitoring]"
 montrer "administrateur de Grafana (login admin, https://$(fidfh_fqdn monitoring))" "$(cle_de monitoring GRAFANA_ADMIN_PASSWORD "$ip_monitoring")"
 echo
-echo "Notes : le mot de passe d'un compte d'amorçage ne vaut qu'avant le changement"
-echo "forcé de la première connexion. La voie de secours de chaque Keycloak reste"
-echo "l'administrateur du realm master. Les autres secrets (bases, clients SSO,"
-echo "relais NetBird) ne sont pas des comptes : ils vivent dans le .env de leur"
-echo "pile, sur son disque chiffré, et ne s'affichent pas."
+echo "Notes : le mot de passe d'un compte d'amorçage de Keycloak Public ne vaut"
+echo "qu'avant le changement forcé de sa première connexion (à la console) ; celui"
+echo "du compte de Keycloak Interne vaut tel quel : la première connexion à NetBird"
+echo "y est faite par la commande de la machine « vpn ». La voie de secours de chaque"
+echo "Keycloak reste l'administrateur du realm master. Les autres secrets (bases,"
+echo "clients SSO, relais NetBird) ne sont pas des comptes : ils vivent dans le .env"
+echo "de leur pile, sur son disque chiffré, et ne s'affichent pas."
 MOTEUR
 }
 
@@ -354,20 +355,24 @@ alertes() {
 }
 
 # --- netbird --------------------------------------------------------------------
+# L'amorçage du domaine NetBird — première connexion au tableau de bord (compte
+# d'amorçage, sans navigateur), clés de mise en route, réseaux, politiques,
+# résolution des noms internes — est fait par la commande de la machine « vpn »
+# (install.sh, jeton-admin.py, setup-key.sh). Reste ici, à la main : inscrire
+# les appareils. La clé se lit dans le .env de la VM du VPN, et ne s'affiche
+# qu'ici.
 netbird() {
-	local pat ip_vpn cle
-	echo "La première connexion au tableau de bord NetBird (https://$(nom_public_vpn))"
-	echo "a été faite avec le compte d'amorçage : ce compte est l'administrateur du"
-	echo "domaine. Crée maintenant le jeton personnel dans le tableau de bord"
-	echo "(Settings → Personal access tokens → Create, un jour suffit), puis colle-le ici."
-	saisir_masque pat "Jeton personnel NetBird"
+	local ip_vpn cle
 	ip_vpn=$(ip_de vpn)
-	echo "apport du jeton à la VM du VPN (par l'entrée standard, sans fichier ni argument)…"
-	printf '%s\n' "$pat" | vers_vm "$ip_vpn" env -C /opt/fidfh/vpn bash setup-key.sh
-	unset pat
-	echo "clés de mise en route posées : relance du rôle vpn (le pair de routage y est attendu connecté)…"
-	sur_hote bash "$DEPOT/scripts/role.sh" vpn "$ENVIRON" --arriere-plan
-	attendre_role vpn 20
+	cle=$(vers_vm "$ip_vpn" sed -n 's/^NETBIRD_ROUTEUR_KEY=//p' /opt/fidfh/vpn/.env)
+	[ -n "$cle" ] || {
+		echo "erreur : l'amorçage de NetBird n'est pas achevé (le pair de routage n'a pas sa clé) :" >&2
+		echo "  relancer la commande de la machine (« vpn.sh $ENVIRON »), dont le journal dit pourquoi" >&2
+		exit 1
+	}
+	unset cle
+	echo "Le domaine NetBird est amorcé : la première connexion y a été faite par la commande"
+	echo "de la machine « vpn », avec le compte d'amorçage — dont c'est l'administrateur."
 	echo
 	en_tete_secret
 	echo "Inscription d'un appareil (PC, téléphone) :"
@@ -377,12 +382,12 @@ netbird() {
 	echo "     atteint alors les noms internes (suite, messagerie, intranet,"
 	echo "     supervision) et l'hôte Proxmox (SSH et console)."
 	cle=$(vers_vm "$ip_vpn" sed -n 's/^NETBIRD_SETUP_KEY=//p' /opt/fidfh/vpn/.env)
+	[ -n "$cle" ] || { echo "erreur : aucune clé d'inscription « fidfh » dans le .env de la VM du VPN" >&2; exit 1; }
 	echo
 	echo "Clé de mise en route « fidfh » (réutilisable 30 jours) : $cle"
 	echo
-	echo "Pour la remplacer avant son terme : révoquer « fidfh » dans le tableau de"
-	echo "bord (Setup keys), puis relancer cette sous-commande ou, dans la VM du VPN,"
-	echo "setup-key.sh (il la redemande), puis relancer le rôle vpn sur l'hôte."
+	echo "Pour la remplacer avant son terme : une clé se lit à sa création seule —"
+	echo "c'est à demander à l'infrastructure (setup-key.sh, dans la pile « vpn »)."
 }
 
 # --- cloudflare -----------------------------------------------------------------

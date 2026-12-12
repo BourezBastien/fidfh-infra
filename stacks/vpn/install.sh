@@ -10,10 +10,13 @@
 #   3. docker compose up -d ;
 #   4. attente des points de contrôle, puis réglage du realm par le service
 #      « keycloak-config » (configure-realm.sh) ;
-#   5. en test, et sans navigateur (compte de test, jeton-admin.py) : clés de
-#      mise en route, noms internes, réseaux et politiques (setup-key.sh). Le
-#      conteneur « routeur » y reçoit sa clé et devient le pair de routage de
-#      la zone interne ; il est attendu connecté ;
+#   5. sans navigateur (jeton-admin.py, puis setup-key.sh) : clés de mise en
+#      route, noms internes, réseaux et politiques. En test, avec le compte de
+#      test, à chaque passage ; en production, avec le compte d'amorçage, le
+#      temps que le pair de routage n'a pas sa clé — cette première connexion
+#      crée le domaine NetBird et en fait l'administrateur. Le conteneur
+#      « routeur » y reçoit sa clé et devient le pair de routage de la zone
+#      interne ; il est attendu connecté ;
 #   6. premiers contrôles ; secrets des clients SSO exportés pour les autres
 #      piles dans /opt/fidfh/.secrets-export.env et, en test, la clé de mise
 #      en route des appareils de test, à la seule VM « poste ».
@@ -23,11 +26,10 @@
 # par une autorité locale. Le jeton vient de l'environnement (exporté par
 # role.sh) ou du .env ; il n'est jamais affiché.
 #
-# Aucun secret à l'écran. Reste à faire ensuite, à la main, en production : la
-# première connexion d'un administrateur au tableau de bord NetBird, puis la
-# clé de mise en route, les réseaux et la résolution des noms internes
-# (setup-key.sh). En environnement de test, jeton-admin.py puis setup-key.sh le
-# font ici.
+# Aucun secret à l'écran. Rien n'est à faire à la main : la première connexion
+# au tableau de bord NetBird se fait ici, sans navigateur (jeton-admin.py, puis
+# setup-key.sh), avec le compte de test en environnement de test, avec le
+# compte d'amorçage en production.
 
 set -euo pipefail
 . /opt/fidfh/common/lib.sh
@@ -238,6 +240,23 @@ else
 	# mot de passe, tiré ici, est repris par la feuille des identifiants.
 	env_set KEYCLOAK_AMORCAGE_USERNAME bastien
 	env_secret KEYCLOAK_AMORCAGE_PASSWORD
+	# Keycloak exige une adresse à la fiche de ce compte (attribut requis du
+	# profil : sans elle, la connexion s'arrête sur la fiche à compléter — vu à
+	# l'amorçage de production). Adresse technique au nom du service, sauf si
+	# l'hôte en pose une (KEYCLOAK_AMORCAGE_EMAIL des secrets partagés).
+	if [ -n "${KEYCLOAK_AMORCAGE_EMAIL:-}" ]; then
+		env_set KEYCLOAK_AMORCAGE_EMAIL "$KEYCLOAK_AMORCAGE_EMAIL"
+	else
+		env_set KEYCLOAK_AMORCAGE_EMAIL "bastien@${NETBIRD_DOMAIN}"
+	fi
+fi
+# L'amorçage de NetBird n'est pas fini tant que le pair de routage n'a pas sa
+# clé : le compte d'amorçage est alors remis en état de le faire à chaque
+# passage (configure-realm.sh, service keycloak-config).
+if [ -z "$(env_get NETBIRD_ROUTEUR_KEY)" ] && [ -n "$(env_get KEYCLOAK_AMORCAGE_USERNAME)" ]; then
+	env_set KEYCLOAK_AMORCAGE_A_REGLER 1
+else
+	env_set KEYCLOAK_AMORCAGE_A_REGLER 0
 fi
 ok "secrets présents dans .env (non affichés)"
 
@@ -320,17 +339,23 @@ wait_healthy 300 || die "conteneurs non prêts"
 ok "tous les conteneurs prêts"
 
 # --- Clé de mise en route et noms internes --------------------------------------
-# En environnement de test, personne n'ouvre le tableau de bord : jeton-admin.py
-# en joue le rôle avec le compte de test « alice » (connexion à Keycloak Interne
-# par le chemin public, puis jeton personnel par l'API de gestion), et
-# setup-key.sh crée la clé de mise en route et le groupe de noms internes.
-# En production, un administrateur le fait lui-même, dans son navigateur :
-# voir la fin de ce script. Ce passage vient avant l'export de la racine de
-# l'autorité locale : il joint le proxy de la DMZ en TLS, et le fichier de
-# confiance de la VM contient alors encore le faisceau entier (racine du proxy
-# comprise), pas la seule racine de cette pile.
-# Le script lit lui-même le mot de passe du compte de test dans le .env de la
-# pile (0600, root) : il ne passe par aucune variable ni aucun argument.
+# Sans navigateur, jeton-admin.py joue la connexion au tableau de bord (chemin
+# public vers Keycloak Interne, puis jeton personnel par l'API de gestion), et
+# setup-key.sh crée les clés de mise en route, le groupe de noms internes, les
+# réseaux et les politiques :
+#  - en test, avec le compte de test « alice », à chaque passage ;
+#  - en production, avec le compte d'amorçage, tant que le pair de routage n'a
+#    pas sa clé : cette première connexion crée le domaine NetBird et en fait
+#    l'administrateur. Le compte a été remis en état juste avant (service
+#    keycloak-config : son mot de passe, rien d'exigé à la connexion) : un
+#    amorçage interrompu reprend au passage suivant.
+# Ce passage vient avant l'export de la racine de l'autorité locale : il joint
+# le proxy de la DMZ en TLS, et le fichier de confiance de la VM contient alors
+# encore le faisceau entier (racine du proxy comprise), pas la seule racine de
+# cette pile.
+# Le script lit lui-même les mots de passe dans le .env de la pile (0600,
+# root) : ils ne passent par aucune variable ni aucun argument.
+amorcage_fait=false
 if [ "$FIDFH_ENV" = "test" ]; then
 	etape "Clé de mise en route des postes et noms internes (compte de test, sans navigateur)"
 	jeton=$(env NETBIRD_DOMAIN="$NETBIRD_DOMAIN" KC_ISSUER="$KC_ISSUER" DMZ_PROXY_IP="$DMZ_PROXY_IP" \
@@ -339,11 +364,23 @@ if [ "$FIDFH_ENV" = "test" ]; then
 		die "jeton personnel du compte de test non obtenu (jeton-admin.py : voir son message)"
 	NETBIRD_PAT=$jeton bash setup-key.sh
 	unset jeton
+elif [ "$(env_get KEYCLOAK_AMORCAGE_A_REGLER)" = 1 ]; then
+	etape "Première connexion au tableau de bord NetBird (compte d'amorçage, sans navigateur)"
+	jeton=$(env NETBIRD_DOMAIN="$NETBIRD_DOMAIN" KC_ISSUER="$KC_ISSUER" DMZ_PROXY_IP="$DMZ_PROXY_IP" \
+		FIDFH_IP_DMZ="$FIDFH_IP_DMZ" FIDFH_PILE="$PWD" \
+		NETBIRD_LOGIN="$(env_get KEYCLOAK_AMORCAGE_USERNAME)" \
+		NETBIRD_LOGIN_PASSWORD_KEY=KEYCLOAK_AMORCAGE_PASSWORD NETBIRD_TOKEN_NAME=fidfh-amorcage \
+		${FIDFH_CACERT:+FIDFH_CACERT="$FIDFH_CACERT"} python3 jeton-admin.py) ||
+		die "première connexion au tableau de bord non menée au bout (jeton-admin.py : voir son message)"
+	ok "compte d'amorçage « $(env_get KEYCLOAK_AMORCAGE_USERNAME) » : connecté au tableau de bord, dont il est l'administrateur"
+	NETBIRD_PAT=$jeton bash setup-key.sh
+	unset jeton
+	amorcage_fait=true
 fi
 
 # Le pair de routage : inscrit par sa clé, il doit être connecté aux trois
-# services (gestion, signal, relais). Sans clé — en production, avant le geste
-# de l'administrateur —, il attend : rien n'est contrôlé, c'est dit.
+# services (gestion, signal, relais). Sans clé — si l'amorçage n'a pas pu se
+# faire —, il attend : rien n'est contrôlé, c'est dit.
 # routeur_pret : la sortie JSON de « netbird status », dans le conteneur, dit
 # ses trois services rendus : gestion et signal connectés, au moins un relais
 # disponible (les champs y sont en minuscules : management, signal, relais —
@@ -460,13 +497,10 @@ ok "pile « vpn » installée : https://${NETBIRD_DOMAIN}"
 if [ "$FIDFH_ENV" = "test" ]; then
 	echo "Clés de mise en route, réseaux et résolution des noms internes : réglés avec le compte de test (jeton-admin.py, setup-key.sh)."
 else
-	echo "Ensuite, à la main :"
-	echo "  1. Ouvrir https://${NETBIRD_DOMAIN} et connecter un administrateur : le premier"
-	echo "     utilisateur devient administrateur du domaine NetBird."
-	echo "  2. Tableau de bord → Settings → Personal access tokens → en créer un (1 jour)."
-	echo "  3. NETBIRD_PAT=<jeton> ${PWD}/setup-key.sh   (ou setup-key.sh : il le demande)"
-	echo "     → clé du routeur, réseaux et politiques, résolution des noms internes ; puis"
-	echo "     relancer install.sh : le pair de routage est attendu connecté."
+	if $amorcage_fait; then
+		echo "Première connexion faite avec le compte d'amorçage : il est l'administrateur du domaine NetBird."
+	fi
+	echo "Clés de mise en route, réseaux et résolution des noms internes : réglés sans navigateur (jeton-admin.py, setup-key.sh)."
 fi
 echo "  Contrôles complets : ${PWD}/check.sh"
 fidfh_resume
