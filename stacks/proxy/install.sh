@@ -33,7 +33,8 @@ env_set RESEAUX_INTERNES "$(fidfh_ip proxy | cut -d. -f1-3).0/24 $(fidfh_ip moni
 # VPN, et l'adresse d'administration de l'hôte — celle que son pare-feu admet
 # vers SSH et sa console (scripts/pve.sh), apportée par role.sh (FIDFH_ADMIN_IP).
 # Refusée (403) ailleurs.
-admin_ip=$(env_get FIDFH_ADMIN_IP)
+# FIDFH_ADMIN_IP vient de l'environnement (role.sh), non du .env.
+admin_ip=${FIDFH_ADMIN_IP:-}
 env_set KEYCLOAK_ADMIN_CIDRS "${admin_ip:+$admin_ip/32 }100.64.0.0/10"
 
 # --- Certificat du joker ------------------------------------------------------

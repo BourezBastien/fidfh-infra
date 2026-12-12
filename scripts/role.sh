@@ -103,9 +103,11 @@ vm_ssh() {
 # rien — aucune ligne « OK » : un check.sh VIDE passe toujours —, elle s'arrête
 # aussi, et le dit (vu le 2026-12-12). L'entrée standard du contrôle est vide :
 # une commande du contrôle qui la lirait avalerait la fin du script.
+# L'adresse d'administration (voir l'étape 2) y va comme aux install.sh : les
+# contrôles vérifient que les piles à console l'ont bien reçue.
 controler_pile() {
 	local sortie
-	sortie=$(vm_ssh "sh -c 'cd /opt/fidfh/$1 && bash check.sh </dev/null'") || { printf '%s\n' "$sortie"; return 1; }
+	sortie=$(vm_ssh "sh -c 'cd /opt/fidfh/$1 && FIDFH_ADMIN_IP=${admin_ip:-} bash check.sh </dev/null'") || { printf '%s\n' "$sortie"; return 1; }
 	printf '%s\n' "$sortie"
 	grep -q '  OK  ' <<<"$sortie" || die "les contrôles de la pile $1 n'ont rien contrôlé : ni « OK » ni « ECHEC » (check.sh vide ou interrompu)"
 }

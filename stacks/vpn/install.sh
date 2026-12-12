@@ -130,7 +130,8 @@ env_set KC_PROXY_TRUSTED_ADDRESSES "$(env_get FIDFH_CADDY_IP)"
 # (KEYCLOAK_ADMIN_CIDRS : 403 ailleurs), l'API de gestion et le tableau de bord
 # de NetBird (NETBIRD_ADMIN_CIDRS : 404 ailleurs — Caddyfile).
 adresses_admin=("${FIDFH_IP_DMZ}/32" "${FIDFH_IP}/32")
-admin_ip=$(env_get FIDFH_ADMIN_IP)
+# FIDFH_ADMIN_IP vient de l'environnement (role.sh), non du .env.
+admin_ip=${FIDFH_ADMIN_IP:-}
 if [ -n "$admin_ip" ]; then adresses_admin+=("$admin_ip/32"); fi
 adresses_admin+=("100.64.0.0/10")
 read -r -a extra <<<"$(env_get KEYCLOAK_ADMIN_CIDRS_EXTRA)" || true

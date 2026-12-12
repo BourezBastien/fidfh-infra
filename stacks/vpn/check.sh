@@ -189,6 +189,22 @@ fi
 controle "console d'administration de Keycloak : servie à la VM (401 de Keycloak ; 403 = refusée)" "401" \
 	"$(code_ecouteur "/auth/admin/realms/${REALM}/users/")"
 
+# Les sources d'administration en .env portent l'adresse que le pare-feu de
+# l'hôte admet vers SSH et sa console — role.sh la transmet (FIDFH_ADMIN_IP,
+# par l'environnement). Un premier passage l'a écrite sans elle, lue dans le
+# .env au lieu de l'environnement. Hors d'une commande de machine, rien à
+# comparer.
+if [ -n "${FIDFH_ADMIN_IP:-}" ]; then
+	for variable in KEYCLOAK_ADMIN_CIDRS NETBIRD_ADMIN_CIDRS; do
+		case " $(env_get "$variable") " in
+		*" ${FIDFH_ADMIN_IP}/32 "*)
+			ok "sources d'administration ($variable) : l'adresse de l'hôte (${FIDFH_ADMIN_IP}) y figure" ;;
+		*)
+			ko "sources d'administration ($variable) : l'adresse de l'hôte (${FIDFH_ADMIN_IP}) manque : relancer la commande de la machine" ;;
+		esac
+	done
+fi
+
 echo "== 4. Noms internes"
 # Keycloak Interne, depuis l'interne : les applications internes l'appellent
 # par le nom public du VPN, résolu vers l'adresse interne de la VM. C'est par

@@ -100,6 +100,19 @@ for service in management.ManagementService/Sync signalexchange.SignalExchange/S
 	[ "$code" = 200 ] && ok "$nom : route gRPC de ${service%%/*} ouverte (refus sans jeton = 200)" ||
 		ko "$nom : route gRPC de ${service%%/*}, attendu « 200 », obtenu « $code »"
 done
+# Les sources d'administration en .env portent l'adresse que le pare-feu de
+# l'hôte admet vers SSH et sa console — role.sh la transmet (FIDFH_ADMIN_IP,
+# par l'environnement). Un premier passage l'a écrite sans elle, lue dans le
+# .env au lieu de l'environnement : la console en restait fermée à
+# l'administrateur. Hors d'une commande de machine, rien à comparer.
+if [ -n "${FIDFH_ADMIN_IP:-}" ]; then
+	case " $(env_get KEYCLOAK_ADMIN_CIDRS) " in
+	*" ${FIDFH_ADMIN_IP}/32 "*)
+		ok "sources d'administration : l'adresse de l'hôte (${FIDFH_ADMIN_IP}) y figure (console de Keycloak Public)" ;;
+	*)
+		ko "sources d'administration : l'adresse de l'hôte (${FIDFH_ADMIN_IP}) manque de KEYCLOAK_ADMIN_CIDRS : relancer la commande de la machine" ;;
+	esac
+fi
 
 # Le trajet réel d'un visiteur, quand les certificats sont réels : le nom
 # public tel qu'il est résolu partout, par Cloudflare, jusqu'ici. C'est le seul
