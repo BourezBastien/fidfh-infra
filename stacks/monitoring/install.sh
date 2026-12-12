@@ -164,7 +164,7 @@ compose_up
 # elle, est revenue). L'empreinte porte tout ce qui est monté : les deux
 # dossiers de configuration et les secrets d'Alertmanager.
 mapfile -t fichiers_montes < <(find prometheus alertmanager secrets/alertmanager -type f 2>/dev/null | sort)
-relancer_si_change monitoring "$(empreinte_fichiers "${fichiers_montes[@]}")" config prometheus alertmanager
+relancer_si_change monitoring "$(empreinte_fichiers "${fichiers_montes[@]}")" prometheus alertmanager
 wait_healthy 300 || { docker compose logs --tail 40 >&2; die "les conteneurs de la pile monitoring ne sont pas prêts"; }
 ok "les trois conteneurs sont en marche et en bonne santé"
 

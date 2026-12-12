@@ -314,7 +314,7 @@ compose_up() { docker compose up -d --remove-orphans; }
 # qu'au démarrage de son service : sans quoi une correction du fichier restait
 # sans effet (vu au rodage : un Caddyfile corrigé, un écouteur inchangé).
 # empreinte_fichiers rend l'empreinte d'un ensemble de fichiers du dossier de
-# la pile ; relancer_si_change EMPREINTE CLE service… redémarre les services
+# la pile ; relancer_si_change CLE EMPREINTE service… redémarre les services
 # quand elle diffère de celle du passage précédent (.empreinte-CLE, dans le
 # dossier de la pile).
 empreinte_fichiers() { sha256sum "$@" | sha256sum | awk '{print $1}'; }
