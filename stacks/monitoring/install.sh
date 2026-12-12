@@ -182,16 +182,22 @@ for service in "Prometheus:9090:/-/ready" "Alertmanager:9093:/-/ready" "Grafana:
 	fi
 done
 # En test, envoi réel : une alerte d'essai, remise à Alertmanager, doit arriver
-# au puits par les deux voies (30 s d'attente de groupe, plus l'envoi). Les
-# comptes sont lus avant et après : une livraison d'un passage précédent ne
-# suffit pas.
+# au puits par les deux voies (30 s d'attente de groupe, plus l'envoi). Son nom
+# porte l'heure du passage. Alertmanager ne redit une alerte déjà notifiée
+# qu'au bout de son « repeat_interval » (4 h) tant qu'il ne l'a pas vue
+# résolue : à nom toujours égal, un passage dont la notification de fin s'est
+# perdue (Alertmanager arrêté entre les deux) rendait le suivant muet — vu le
+# 2026-12-12, près de quatre heures après le premier. Nom neuf, groupe neuf,
+# première notification. Les comptes sont lus avant et après : une livraison
+# d'un passage précédent ne suffit pas.
 if [ "$FIDFH_ENV" = test ]; then
+	essai="EssaiEnvoi-$(date +%H%M%S)"
 	code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-		--data "[{\"labels\":{\"alertname\":\"EssaiEnvoi\",\"vm\":\"monitoring\",\"essai\":\"puits\"},\"annotations\":{\"summary\":\"Contrôle d envoi de la pile monitoring\"},\"startsAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"endsAt\":\"$(date -u -d '+3 min' +%Y-%m-%dT%H:%M:%SZ)\"}]" \
+		--data "[{\"labels\":{\"alertname\":\"$essai\",\"vm\":\"monitoring\",\"essai\":\"puits\"},\"annotations\":{\"summary\":\"Contrôle d envoi de la pile monitoring\"},\"startsAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"endsAt\":\"$(date -u -d '+3 min' +%Y-%m-%dT%H:%M:%SZ)\"}]" \
 		"http://$IP:9093/api/v2/alerts")
 	[ "$code" = 200 ] && ok "alerte d'essai remise à Alertmanager" || ko "Alertmanager n'accepte pas l'alerte d'essai (code $code)"
 	livres_puits() {
-		curl -s -m 5 --get --data-urlencode "alerte=EssaiEnvoi" http://127.0.0.1:8088/recus 2>/dev/null |
+		curl -s -m 5 --get --data-urlencode "alerte=$essai" http://127.0.0.1:8088/recus 2>/dev/null |
 			python3 -c '
 import json, sys
 try:
@@ -205,14 +211,16 @@ except Exception:
 	until read -r mail discord <<<"$(livres_puits)" && [ "${mail:-0}" -gt "${avant_mail:-0}" ] &&
 		[ "${discord:-0}" -gt "${avant_discord:-0}" ]; do
 		n=$((n + 1))
-		if [ "$n" -ge 20 ]; then
+		# Trois minutes : l'attente de groupe (30 s), l'envoi, et de la marge
+		# pour une machine très chargée (cinq rôles en même temps, vu au rodage).
+		if [ "$n" -ge 36 ]; then
 			docker compose logs --tail 20 alertmanager >&2
 			ko "l'alerte d'essai n'arrive pas au puits (courriel et Discord : $avant_mail/$avant_discord → ${mail:-?}/${discord:-?})"
 			break
 		fi
 		sleep 5
 	done
-	[ "$n" -lt 20 ] && ok "l'alerte d'essai est arrivée au puits ($mail courriel(s), $discord notification(s) Discord)"
+	[ "$n" -lt 36 ] && ok "l'alerte d'essai est arrivée au puits ($mail courriel(s), $discord notification(s) Discord)"
 fi
 
 fidfh_resume
