@@ -279,6 +279,16 @@ policy_in: DROP
 policy_out: ACCEPT
 log_ratelimit: enable=1,rate=3/second,burst=5
 
+# Le jeu d'adresses « management » de Proxmox : ses règles propres y admettent
+# la console (8006), VNC (5900-5999), SPICE (3128), SSH et la migration
+# (60000-60050). Il reçoit toujours le réseau local de l'hôte (PVE::Firewall,
+# compile_ruleset : alias local_network) — ici le sous-réseau public de
+# l'hébergeur, partagé avec les serveurs des voisins (vu le 2026-12-12 :
+# 213.246.57.0/24). Ramené à la boucle locale, déjà admise : ces ports ne
+# s'ouvrent que par les règles de ce fichier.
+[ALIASES]
+local_network 127.0.0.0/8
+
 [RULES]
 # Administration : SSH, console (8006) et proxy des consoles SPICE (3128),
 # depuis l'adresse d'administration.
@@ -323,6 +333,12 @@ arm_disarm_timer() {
 
 section_parefeu() {
 	etape "Pare-feu Proxmox : DROP à l'entrée, armé ${FIDFH_ARM_MIN:-3} min"
+	# Les règles en service sont gardées : celles qui ne compilent pas ne
+	# doivent pas laisser l'hôte sans pare-feu. Le fichier se lit toujours
+	# entier, et pve-firewall le recharge dès qu'il change — un fichier écrit
+	# « enable: 0 » puis refusé l'aurait désarmé (constaté le 2026-12-12, en
+	# resserrant le jeu « management »).
+	if [ -f "$FIREWALL" ]; then cp -a "$FIREWALL" "$FIREWALL.avant-essai"; fi
 	write_firewall_rules
 	# Validation avant armement : le fichier reste désactivé si une règle
 	# ne compile pas. La sortie est capturée (grosse, et grep -q en pipe
@@ -330,8 +346,14 @@ section_parefeu() {
 	compile_out=$(pve-firewall compile 2>&1 || true)
 	if /usr/bin/grep -qiE 'unable to parse|error' <<< "$compile_out"; then
 		printf '%s\n' "$compile_out" | /usr/bin/grep -iE 'unable to parse|error' | head -5
-		die "les règles ne compilent pas : pare-feu laissé désactivé, rien n'est appliqué"
+		# Les règles d'avant reprennent leur place, et le pare-feu repart avec.
+		if [ -f "$FIREWALL.avant-essai" ]; then
+			cp -a "$FIREWALL.avant-essai" "$FIREWALL"
+			pve-firewall restart >/dev/null 2>&1 || true
+		fi
+		die "les règles ne compilent pas : les règles d'avant sont remises, le pare-feu est celui d'avant"
 	fi
+	rm -f "$FIREWALL.avant-essai"
 	# Le filet avant l'armement, jamais après : un pare-feu armé sans retour
 	# arrière programmé est une coupure possible.
 	arm_disarm_timer
