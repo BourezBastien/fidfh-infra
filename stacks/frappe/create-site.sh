@@ -116,17 +116,6 @@ conf_json() {
 	conf "$1" "json.loads($litteral)"
 }
 
-# decoupe_json : une chaîne JSON lue en entrée (une liste), une valeur par
-# ligne en sortie ; rien si elle n'est pas du JSON.
-decoupe_json() {
-	python3 -c '
-import json, sys
-try:
-	print("\n".join(json.load(sys.stdin)))
-except (TypeError, ValueError):
-	pass'
-}
-
 # existe DOCTYPE NOM : le document est-il dans le site ? (vide sinon)
 existe() {
 	dc exec -T backend bench --site "$SITE" execute frappe.db.exists \
@@ -350,17 +339,36 @@ echo "==> $SSO_APP : ${#SSO_HOOKS[@]} hooks présents"
 # un Role Profile porte ses rôles réunis, et rien d'autre : ses rôles doivent
 # donc être tous là. Un rôle que le site n'a pas arrête — l'application qui le
 # fournit n'y est pas installée.
+#
+# Les noms se calculent ici, en Python, des deux objets JSON. Auparavant ils
+# venaient d'un « bench execute json.dumps » : bench réimprime en JSON le
+# résultat d'un « execute », et une chaîne JSON y revient échappée
+# (« [\"FIDFH Student\"] »), que le découpage ne lisait pas — sans rien dire.
+# Les quatre sites Frappe se sont ainsi retrouvés sans aucun profil : les
+# groupes Keycloak ne donnaient plus de rôle (vu à la première passe complète
+# de la batterie, le 2026-12-12, sur des machines neuves). Un JSON fautif
+# arrête maintenant, et les profils sont contrôlés à la fin.
 if [ -n "$SSO_ROLE_PROFILES" ] && [ "$SSO_ROLE_PROFILES" != "{}" ]; then
 	# Nom de profil ou de rôle : lettres, chiffres, espace, soulignement, tiret.
 	nom_simple='^[A-Za-z0-9][A-Za-z0-9 _-]{0,57}$'
-	profils=$(dc exec -T backend bench --site "$SITE" execute json.dumps --kwargs "{\"obj\": sorted(set(json.loads($(json_str "$SSO_ROLE_PROFILES")).values()))}" 2>/dev/null |
-		tail -n 1 | decoupe_json)
+	profils=$(python3 -c '
+import json, sys
+try:
+    print("\n".join(sorted(set(json.loads(sys.argv[1]).values()))))
+except (AttributeError, TypeError, ValueError):
+    sys.exit(1)' "$SSO_ROLE_PROFILES") ||
+		die "SSO_ROLE_PROFILES : objet JSON attendu (groupe → Role Profile)"
 	while IFS= read -r profil; do
 		[ -n "$profil" ] || continue
 		[[ $profil =~ $nom_simple ]] || die "nom de Role Profile refusé : « $profil »"
 		[ -z "$(existe "Role Profile" "$profil")" ] || continue
-		roles=$(dc exec -T backend bench --site "$SITE" execute json.dumps --kwargs "{\"obj\": json.loads($(json_str "$SSO_ROLE_PROFILES_DEFS")).get($(json_str "$profil"), [])}" 2>/dev/null |
-			tail -n 1 | decoupe_json)
+		roles=$(python3 -c '
+import json, sys
+try:
+    print("\n".join(json.loads(sys.argv[1]).get(sys.argv[2], [])))
+except (AttributeError, TypeError, ValueError):
+    sys.exit(1)' "$SSO_ROLE_PROFILES_DEFS" "$profil") ||
+			die "SSO_ROLE_PROFILES_DEFS : objet JSON attendu (Role Profile → rôles)"
 		[ -n "$roles" ] || die "profil « $profil » : aucun rôle dans SSO_ROLE_PROFILES_DEFS"
 		lignes=""
 		while IFS= read -r role; do
@@ -374,6 +382,13 @@ if [ -n "$SSO_ROLE_PROFILES" ] && [ "$SSO_ROLE_PROFILES" != "{}" ]; then
 			--kwargs '{"doc": {"doctype": "Role Profile", "role_profile": "'"$profil"'", "roles": ['"$lignes"']}}' >/dev/null
 		echo "    Role Profile « $profil » créé"
 	done <<<"$profils"
+	# Contrôle : la correspondance ne nomme que des profils du site.
+	manquants=""
+	while IFS= read -r profil; do
+		[ -n "$profil" ] || continue
+		[ -n "$(existe "Role Profile" "$profil")" ] || manquants="$manquants $profil"
+	done <<<"$profils"
+	[ -z "$manquants" ] || die "Role Profile toujours absents du site $SITE :$manquants"
 fi
 
 # --- 6. site Suite : le serveur SFU et les invités ----------------------------

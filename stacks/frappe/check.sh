@@ -50,6 +50,33 @@ for entree in "${SITES[@]}"; do
 	motdepasse=$(docker compose exec -T backend bench --site "$nom" execute frappe.db.get_single_value \
 		--kwargs '{"doctype": "System Settings", "fieldname": "disable_user_pass_login"}' 2>/dev/null | tail -n 1 | tr -d '[:space:]')
 	[ "$motdepasse" = 1 ] && ok "$nom : connexion par mot de passe fermée" || ko "$nom : connexion par mot de passe ouverte"
+	# Les Role Profile que la correspondance nomme sont sur le site : sans eux,
+	# les groupes Keycloak ne donnent aucun rôle. Ce contrôle manquait — quatre
+	# sites sans profil ont passé (2026-12-12, machines neuves). La
+	# correspondance est lue du site_config du site, par un tube : seuls les
+	# noms de profils en sortent, jamais les autres clés du fichier. Un nom par
+	# ligne — un nom porte un espace (« FIDFH Student »).
+	profils=$(docker compose exec -T backend cat "sites/$nom/site_config.json" 2>/dev/null |
+		python3 -c '
+import json, sys
+try:
+    print("\n".join(sorted(set(json.load(sys.stdin).get("sso_role_profiles", {}).values()))))
+except (AttributeError, TypeError, ValueError):
+    pass')
+	absents=""
+	while IFS= read -r profil; do
+		[ -n "$profil" ] || continue
+		existe=$(docker compose exec -T backend bench --site "$nom" execute frappe.db.exists \
+			--kwargs "{\"dt\": \"Role Profile\", \"dn\": \"$profil\"}" 2>/dev/null | tail -n 1)
+		[ -n "$existe" ] || absents="$absents $profil"
+	done <<<"$profils"
+	if [ -z "${profils// /}" ]; then
+		ok "$nom : aucune correspondance de Role Profile sur ce site"
+	elif [ -z "$absents" ]; then
+		ok "$nom : Role Profile de la correspondance présents ($(tr '\n' ',' <<<"$profils"))"
+	else
+		ko "$nom : Role Profile absents alors que la correspondance les nomme :$absents"
+	fi
 done
 # L'ancien site de la visio (ou de la Suite) n'a plus sa place sur ce banc :
 # la visio a la pile « suite » (install.sh le retire).
