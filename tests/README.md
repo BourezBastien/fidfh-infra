@@ -39,6 +39,21 @@ l'image sur un contrôle qui échoue (syntaxe des PHP, configuration nginx, API
 de `openid_connect`, motif d'hôte de confiance, `drush`, applications
 annoncées).
 
+## Depuis l'extérieur, à la main
+
+`.github/workflows/controle-externe.yml` : onglet « Actions », chaîne
+« Contrôle depuis l'extérieur », « Run workflow ». Jamais à l'envoi : elle
+part d'un exécuteur de GitHub, donc d'une adresse qui n'est ni celle de
+l'administration ni le VPN. Elle contrôle que les ports 22, 8006 et 3128 de
+l'hôte ne répondent pas, que les consoles (`id.fidfh.org/admin/`,
+`vpn.fidfh.org/auth/admin/`) sont refusées (403) et que le tableau de bord et
+l'API de NetBird sont absents de `vpn.fidfh.org` (404). Après deux témoins — la
+découverte OpenID des deux Keycloak, à 200 : si l'exécuteur n'atteint pas les
+sites, la suite ne conclut rien et la chaîne est en échec. À relancer après
+tout changement du pare-feu de l'hôte ou des deux inverseurs. Depuis le poste,
+l'adresse d'administration est une source admise : ses propres requêtes ne
+prouvent aucun refus.
+
 ## Sur les machines : le contrôle de chaque pile
 
 Chaque commande de machine finit par `stacks/<pile>/check.sh`, dans la VM.
