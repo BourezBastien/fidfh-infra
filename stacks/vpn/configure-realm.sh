@@ -112,6 +112,12 @@ else
 		-s loginWithEmailAllowed=true
 	echo "realm $KEYCLOAK_REALM : créé"
 fi
+# À chaque passage, pas seulement à la création : l'inscription libre reste
+# fermée. Un compte naît de l'administrateur (il enrollera son appareil par le
+# SSO), ou l'appareil se munit d'une clé de mise en route — jamais d'un
+# formulaire public, sur le realm qui garde l'interne (decisions.md).
+kc update "realms/$KEYCLOAK_REALM" -s registrationAllowed=false >/dev/null
+echo "realm $KEYCLOAK_REALM : inscription libre fermée (registrationAllowed=false)"
 
 # --- clients -----------------------------------------------------------------
 # Créé ou remis aux valeurs attendues : deux exécutions donnent le même client.

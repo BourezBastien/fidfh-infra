@@ -361,6 +361,9 @@ services:
       # Seul proxy cru : celui de la DMZ, qui envoie l'adresse du visiteur.
       DMZ_PROXY_IP: ${DMZ_PROXY_IP:?}
       KEYCLOAK_ADMIN_CIDRS: ${KEYCLOAK_ADMIN_CIDRS:?}
+      # Sources seules auxquelles l'API de gestion et le tableau de bord de
+      # NetBird répondent (404 ailleurs, Caddyfile).
+      NETBIRD_ADMIN_CIDRS: ${NETBIRD_ADMIN_CIDRS:?NETBIRD_ADMIN_CIDRS absent du .env}
       FIDFH_FQDN_INTRANET: ${FIDFH_FQDN_INTRANET:?}
       UPSTREAM_INTRANET: ${UPSTREAM_INTRANET:?}
       FIDFH_FQDN_SUITE: ${FIDFH_FQDN_SUITE:?}

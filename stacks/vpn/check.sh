@@ -403,6 +403,15 @@ controle "écouteur du nom public absent de l'adresse interne (${FIDFH_IP}:8080)
 	"$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://${FIDFH_IP}:8080/" || true)"
 controle_dns "résolveur absent de l'adresse DMZ (${FIDFH_IP_DMZ}:53)" "$FIDFH_IP_DMZ" "${NOMS[0]}" ""
 controle ".env : droits" "600" "$(stat -c '%a' .env 2>/dev/null || echo absent)"
+# Les fichiers de relais (.secrets-export*.env) n'existent que le temps d'une
+# commande de machine : role.sh les rapporte sur l'hôte, puis les détruit
+# (écrasés). Entre deux commandes, leur absence est la règle.
+relais=$(find /opt/fidfh -maxdepth 1 -name '.secrets*.env' -type f 2>/dev/null | tr '\n' ' ')
+if [ -n "$relais" ]; then
+	controle "fichiers de relais de secrets encore présents (retirés en fin de commande)" "" "$relais"
+else
+	ok "aucun fichier de relais de secrets entre deux commandes (/opt/fidfh/.secrets*.env)"
+fi
 if [ -f /opt/fidfh/.secrets-export.env ]; then
 	controle "secrets exportés : droits" "600" "$(stat -c '%a' /opt/fidfh/.secrets-export.env)"
 	controle "secrets exportés : nombre de lignes" "4" \

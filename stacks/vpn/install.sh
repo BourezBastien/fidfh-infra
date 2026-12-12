@@ -118,17 +118,25 @@ if [ -z "$(env_get FIDFH_CADDY_IP)" ]; then env_set FIDFH_CADDY_IP 10.252.252.25
 if [ -z "$(env_get FIDFH_NET_SUBNET)" ]; then env_set FIDFH_NET_SUBNET 10.252.252.0/24; fi
 env_set KC_PROXY_TRUSTED_ADDRESSES "$(env_get FIDFH_CADDY_IP)"
 
-# Console d'administration de Keycloak Interne : la VM elle-même (le service
-# d'annuaire de NetBird y passe par le proxy de la DMZ, donc avec l'adresse de
-# la VM pour visiteur), la plage des pairs NetBird (même règle que sur le proxy
-# de la DMZ), et ce qu'on y ajoute. Pas les réseaux de la VM : une machine
-# compromise de la DMZ n'a pas à administrer l'identité de l'interne (les deux
-# réseaux y figuraient : la console était servie à toute la DMZ, vu le
-# 2026-12-10 par le test R6 de la batterie).
-adresses_admin=("${FIDFH_IP_DMZ}/32" "${FIDFH_IP}/32" "100.64.0.0/10")
+# Sources d'administration de la pile : la VM elle-même (le service d'annuaire
+# de NetBird y passe par le proxy de la DMZ, donc avec l'adresse de la VM pour
+# visiteur), l'adresse d'administration de l'hôte — celle que son pare-feu
+# admet vers SSH et sa console (scripts/pve.sh), apportée par role.sh —, la
+# plage des pairs NetBird, et ce qu'on y ajoute. Pas les réseaux de la VM : une
+# machine compromise de la DMZ n'a pas à administrer l'identité de l'interne
+# (les deux réseaux y figuraient : la console était servie à toute la DMZ, vu
+# le 2026-12-10 par le test R6 de la batterie).
+# Deux usages, une seule liste : la console de Keycloak Interne
+# (KEYCLOAK_ADMIN_CIDRS : 403 ailleurs), l'API de gestion et le tableau de bord
+# de NetBird (NETBIRD_ADMIN_CIDRS : 404 ailleurs — Caddyfile).
+adresses_admin=("${FIDFH_IP_DMZ}/32" "${FIDFH_IP}/32")
+admin_ip=$(env_get FIDFH_ADMIN_IP)
+if [ -n "$admin_ip" ]; then adresses_admin+=("$admin_ip/32"); fi
+adresses_admin+=("100.64.0.0/10")
 read -r -a extra <<<"$(env_get KEYCLOAK_ADMIN_CIDRS_EXTRA)" || true
 for adresse in ${extra[@]+"${extra[@]}"}; do adresses_admin+=("$adresse"); done
 env_set KEYCLOAK_ADMIN_CIDRS "${adresses_admin[*]}"
+env_set NETBIRD_ADMIN_CIDRS "${adresses_admin[*]}"
 
 # Noms internes et services en amont. Un nom interne résout vers l'adresse
 # interne de cette VM (Corefile) : c'est son Caddy qui termine le TLS du joker

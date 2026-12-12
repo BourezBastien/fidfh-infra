@@ -199,17 +199,24 @@ else
 	ko ".env : droits « ${droits} », 600 attendus"
 fi
 exporte=/opt/fidfh/.secrets-export.env
-ligne=$(sed -n 's/^SFU_SECRET=//p' "$exporte" 2>/dev/null | tail -n 1 || true)
-if [ -n "$secret" ] && [ "$ligne" = "$secret" ]; then
-	ok "SFU_SECRET exporté vers ${exporte}, identique à celui du .env (non affiché)"
+# Ce fichier n'existe que le temps d'une commande de machine : role.sh le
+# rapporte sur l'hôte (ou la pile Suite le lit sur la même VM), puis le
+# détruit (écrasé). Entre deux commandes, son absence est la règle.
+if [ -e "$exporte" ]; then
+	ligne=$(sed -n 's/^SFU_SECRET=//p' "$exporte" 2>/dev/null | tail -n 1 || true)
+	if [ -n "$secret" ] && [ "$ligne" = "$secret" ]; then
+		ok "SFU_SECRET exporté vers ${exporte}, identique à celui du .env (non affiché)"
+	else
+		ko "SFU_SECRET absent de ${exporte} ou différent de celui du .env : relancer install.sh"
+	fi
+	droits=$(stat -c %a "$exporte" 2>/dev/null || echo "absent")
+	if [ "$droits" = 600 ]; then
+		ok "${exporte} en 0600"
+	else
+		ko "${exporte} : droits « ${droits} », 600 attendus"
+	fi
 else
-	ko "SFU_SECRET absent de ${exporte} ou différent de celui du .env : relancer install.sh"
-fi
-droits=$(stat -c %a "$exporte" 2>/dev/null || echo "absent")
-if [ "$droits" = 600 ]; then
-	ok "${exporte} en 0600"
-else
-	ko "${exporte} : droits « ${droits} », 600 attendus"
+	ok "aucun fichier de relais de secrets entre deux commandes (${exporte})"
 fi
 
 if [ "$INTERNE" = 1 ]; then

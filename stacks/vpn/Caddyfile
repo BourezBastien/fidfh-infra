@@ -4,10 +4,14 @@
 #    simple sur le port 8080, publié sur l'adresse DMZ de la VM. C'est
 #    l'écouteur du proxy de la DMZ : celui-ci termine le TLS et relaie tout ce
 #    nom jusqu'ici, l'en-tête Host intact et une seule adresse (celle du
-#    visiteur) dans X-Forwarded-For. Deux services s'y partagent les chemins :
+#    visiteur) dans X-Forwarded-For. Trois services s'y partagent les chemins,
+#    en quatre groupes (voir l'écouteur) :
 #      /auth/*   Keycloak Interne (servi sous ce chemin, KC_HTTP_RELATIVE_PATH)
-#      le reste  NetBird : chemins et ports de sa documentation « Advanced:
-#                reverse proxy », pour des services en HTTP sur leur réseau.
+#      NetBird   chemins et ports de sa documentation « Advanced: reverse
+#                proxy », pour des services en HTTP sur leur réseau — ouverts
+#                ceux qu'un appareil inscrit doit joindre ;
+#      l'API de gestion et le tableau de bord NetBird : réservés aux sources
+#                d'administration (NETBIRD_ADMIN_CIDRS), 404 ailleurs.
 #
 # 2. Les noms internes (intranet, suite, messagerie, sfu-interne, monitoring ;
 #    préfixés en test), en TLS sur le port 443, publié sur l'adresse interne de
@@ -51,19 +55,64 @@
 	}
 }
 
-# --- Écouteur du nom public : Keycloak Interne et NetBird ----------------------
-# Le chemin /auth arrive intact : Keycloak est servi sous ce chemin.
+# --- Écouteur du nom public : quatre groupes, du plus ouvert au plus réservé ---
+# Le chemin /auth arrive intact : Keycloak est servi sous ce chemin. Les blocs
+# « handle » qui portent un chemin s'excluent, et Caddy les range du chemin le
+# plus long au plus court : le fourre-tout ferme la marche, et /auth/admin passe
+# avant /auth/*. Dans un bloc, Caddy range respond avant reverse_proxy ;
+# « refuser, puis servir » s'écrit donc « not client_ip », puis respond, puis
+# reverse_proxy.
 
 http://{$NETBIRD_DOMAIN}:8080 {
 	# La racine du chemin mène à la barre finale, comme le fait Keycloak.
 	@racine path /auth
 	redir @racine https://{$NETBIRD_DOMAIN}/auth/ 308
 
-	# Console d'administration et realm master de Keycloak Interne : refusés
-	# hors des adresses de KEYCLOAK_ADMIN_CIDRS (la VM elle-même : le service
-	# d'annuaire de NetBird appelle cette API — et les réseaux de la VM).
-	# Ordre des directives : Caddy range respond avant reverse_proxy ; « refuser,
-	# puis servir » s'écrit donc dans un « handle », par « not client_ip ».
+	# Flux gRPC : une pause d'un jour, pas d'une minute. Depuis sa version 2.11,
+	# Caddy coupe toute lecture du corps de requête qui marque une pause d'une
+	# minute (garde-fou contre les requêtes au compte-gouttes : servers >
+	# timeouts > read_body_idle, 1m par défaut). Or les flux de NetBird (gestion,
+	# signal) restent ouverts tant que l'appareil l'est, sans qu'un octet ne
+	# traverse toujours le corps de la requête : chacun tombait au bout de 60,0 s
+	# (vu au rodage, et signalement NetBird n° 5184). La directive timeouts, sur
+	# les seules requêtes gRPC, remplace ce délai pour la route ; les autres
+	# chemins gardent le réglage par défaut. Caddy la range en tête de
+	# l'écouteur : elle vaut pour tous les groupes qui suivent.
+	@grpc header Content-Type application/grpc*
+	timeouts @grpc {
+		read_timeout 24h
+	}
+
+	# Groupe 1 — ouvert à tous : ce dont un appareil NetBird a besoin pour
+	# s'inscrire et tenir son tunnel, où qu'il soit. Ses trois services, en HTTP
+	# sur leur réseau ; le gRPC part en h2c vers un service qui parle HTTP/2
+	# sans TLS. Chemins et ports de la documentation NetBird « Advanced: reverse
+	# proxy ». Lu dans le code du client (v0.85.0 : client/internal/auth,
+	# client/cmd/login.go) : muni d'une clé de mise en route, il ne parle qu'à
+	# ces services, en gRPC — ni à l'API (/api), ni au tableau de bord.
+	handle /relay* {
+		reverse_proxy relay:80 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
+	}
+	handle /signalexchange.SignalExchange/* {
+		reverse_proxy h2c://signal:10000 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
+	}
+	handle /management.ManagementService/* {
+		reverse_proxy h2c://management:80 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
+	}
+
+	# Groupe 2 — refusé (403) hors des adresses de KEYCLOAK_ADMIN_CIDRS : la
+	# console d'administration et le realm master de Keycloak Interne (la VM
+	# elle-même : le service d'annuaire de NetBird appelle cette API —, l'adresse
+	# d'administration de l'hôte et les pairs du VPN).
 	@admin path /auth/admin /auth/admin/* /auth/realms/master/*
 	handle @admin {
 		@denied not client_ip {$KEYCLOAK_ADMIN_CIDRS}
@@ -74,67 +123,68 @@ http://{$NETBIRD_DOMAIN}:8080 {
 		}
 	}
 
-	# Le reste de /auth : pages de connexion, jetons, découverte OpenID.
-	reverse_proxy /auth/* keycloak:8080 {
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
+	# Groupe 3 — ouvert à tous : le reste de /auth. Pages de connexion, jetons,
+	# découverte OpenID : la porte du SSO de l'interne. Les applications internes
+	# y renvoient les navigateurs par ce nom public, et un appareil du VPN le
+	# joint par Internet (le nom est résolu publiquement, jamais par le tunnel :
+	# un client qui ne joindrait son service de gestion que par un tunnel tombé
+	# ne pourrait plus le relever). La fermer fermerait toute connexion.
+	handle /auth/* {
+		reverse_proxy keycloak:8080 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
 	}
 
-	# NetBird. Chemins et ports de la documentation NetBird « Advanced: reverse
-	# proxy », pour des services en HTTP sur leur réseau. Le gRPC part en h2c
-	# vers un service qui parle HTTP/2 sans TLS. Une réponse sans longueur
-	# connue est envoyée au fur et à mesure : aucun délai sur le flux lui-même.
-	#
-	# Flux gRPC : une pause d'un jour, pas d'une minute. Depuis sa version 2.11,
-	# Caddy coupe toute lecture du corps de requête qui marque une pause d'une
-	# minute (garde-fou contre les requêtes au compte-gouttes : servers >
-	# timeouts > read_body_idle, 1m par défaut). Or les flux de NetBird (gestion,
-	# signal) restent ouverts tant que l'appareil l'est, sans qu'un octet ne
-	# traverse toujours le corps de la requête : chacun tombait au bout de 60,0 s
-	# (vu au rodage, et signalement NetBird n° 5184). La directive timeouts, sur
-	# les seules requêtes gRPC, remplace ce délai pour la route ; les autres
-	# chemins gardent le réglage par défaut.
-	@grpc header Content-Type application/grpc*
-	timeouts @grpc {
-		read_timeout 24h
+	# Groupe 4 — sources d'administration seules (NETBIRD_ADMIN_CIDRS), 404
+	# ailleurs, comme si rien n'était servi : l'API de gestion de NetBird, son
+	# tableau de bord, et les chemins que seuls des navigateurs administrateurs
+	# emploient (le client WebSocket, le service ProxyService, /oauth2). Une
+	# inscription par compte (SSO) passe par le tableau de bord : elle se fait
+	# depuis une de ces sources ; depuis ailleurs, par clé de mise en route.
+	@prive not client_ip {$NETBIRD_ADMIN_CIDRS}
+	handle /api/* {
+		respond @prive 404
+		reverse_proxy management:80 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
 	}
-	reverse_proxy /relay* relay:80 {
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
+	handle /ws-proxy/signal* {
+		respond @prive 404
+		reverse_proxy signal:80 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
 	}
-	reverse_proxy /ws-proxy/signal* signal:80 {
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
+	handle /ws-proxy/management* {
+		respond @prive 404
+		reverse_proxy management:80 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
 	}
-	reverse_proxy /signalexchange.SignalExchange/* h2c://signal:10000 {
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
+	handle /management.ProxyService/* {
+		respond @prive 404
+		reverse_proxy h2c://management:80 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
 	}
-	reverse_proxy /api/* management:80 {
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
+	handle /oauth2/* {
+		respond @prive 404
+		reverse_proxy management:80 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
 	}
-	reverse_proxy /ws-proxy/management* management:80 {
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
-	}
-	reverse_proxy /management.ManagementService/* h2c://management:80 {
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
-	}
-	reverse_proxy /management.ProxyService/* h2c://management:80 {
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
-	}
-	reverse_proxy /oauth2/* management:80 {
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
-	}
-
 	# Tout le reste : le tableau de bord.
-	reverse_proxy /* dashboard:80 {
-		header_up X-Forwarded-For {client_ip}
-		header_up X-Forwarded-Proto https
+	handle {
+		respond @prive 404
+		reverse_proxy dashboard:80 {
+			header_up X-Forwarded-For {client_ip}
+			header_up X-Forwarded-Proto https
+		}
 	}
 }
 

@@ -78,6 +78,29 @@ for paire in "id:keycloak" "extranet:drupal" "formations:frappe" "chat:frappe" "
 	fi
 done
 
+# Le nom public du VPN, vu d'aucune source d'administration : le demandeur
+# est ici la VM du proxy elle-même (127.0.0.1). Un appareil NetBird doit
+# pouvoir s'inscrire et tenir son tunnel de partout : ses routes gRPC
+# répondent (le refus d'une requête sans jeton vient du service, en HTTP 200).
+# Le tableau de bord et l'API de gestion de NetBird ne répondent qu'aux
+# sources d'administration de la pile « vpn » : 404 ailleurs. Pour l'API, la
+# route demandée existe (401 sans jeton, servie) : son 404 dit le refus de
+# l'écouteur, non une route inconnue de NetBird. La console de Keycloak
+# Interne est refusée (403) ; sa porte de connexion reste ouverte (302).
+nom=$(fidfh_fqdn vpn)
+for paire in "/:404" "/api/users:404" "/auth/admin/:403" "/auth/:302"; do
+	code=$(requete "https://$nom${paire%:*}" -o /dev/null -w '%{http_code}' --resolve "$nom:443:127.0.0.1")
+	[ "$code" = "${paire##*:}" ] &&
+		ok "$nom${paire%:*} hors administration : code $code (attendu)" ||
+		ko "$nom${paire%:*} hors administration : attendu « ${paire##*:} », obtenu « $code »"
+done
+for service in management.ManagementService/Sync signalexchange.SignalExchange/Send; do
+	code=$(requete "https://$nom/$service" -o /dev/null -w '%{http_code}' --http2 \
+		-H 'content-type: application/grpc' -H 'te: trailers' -X POST --resolve "$nom:443:127.0.0.1")
+	[ "$code" = 200 ] && ok "$nom : route gRPC de ${service%%/*} ouverte (refus sans jeton = 200)" ||
+		ko "$nom : route gRPC de ${service%%/*}, attendu « 200 », obtenu « $code »"
+done
+
 # Le trajet réel d'un visiteur, quand les certificats sont réels : le nom
 # public tel qu'il est résolu partout, par Cloudflare, jusqu'ici. C'est le seul
 # contrôle qui voie la règle « Cloudflare seul » du bon côté (vu au rodage :

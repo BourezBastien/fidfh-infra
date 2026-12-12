@@ -29,7 +29,12 @@ env_set FRAPPE_SUITE_UPSTREAM "$(fidfh_ip frappe):8090"
 env_set SFU_UPSTREAM "$(fidfh_ip sfu):3000"
 env_set VPN_UPSTREAM "$(fidfh_ip vpn-dmz):8080"
 env_set RESEAUX_INTERNES "$(fidfh_ip proxy | cut -d. -f1-3).0/24 $(fidfh_ip monitoring | cut -d. -f1-3).0/24"
-env_set KEYCLOAK_ADMIN_CIDRS 100.64.0.0/10
+# Console de Keycloak Public (/admin, realm master) : la plage des pairs du
+# VPN, et l'adresse d'administration de l'hôte — celle que son pare-feu admet
+# vers SSH et sa console (scripts/pve.sh), apportée par role.sh (FIDFH_ADMIN_IP).
+# Refusée (403) ailleurs.
+admin_ip=$(env_get FIDFH_ADMIN_IP)
+env_set KEYCLOAK_ADMIN_CIDRS "${admin_ip:+$admin_ip/32 }100.64.0.0/10"
 
 # --- Certificat du joker ------------------------------------------------------
 mkdir -p conf

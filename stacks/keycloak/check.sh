@@ -25,5 +25,12 @@ print(",".join(sorted(c.get("Service", "?") for c in d if c.get("State") != "run
 	ok "keycloak-config terminé sans erreur" || ko "keycloak-config absent ou en échec"
 code=$(code_http "http://$FIDFH_IP:8080/realms/$(env_get KEYCLOAK_REALM)/.well-known/openid-configuration")
 [ "$code" = 200 ] && ok "émetteur joignable par le proxy (code 200)" || ko "émetteur injoignable (code $code)"
-[ -s /opt/fidfh/.secrets-export.env ] && ok "secrets des clients déclarés (export)" || ko "export des secrets absent"
+# Le fichier des secrets exportés n'existe que le temps d'une commande de
+# machine : role.sh le rapporte sur l'hôte, puis le détruit (écrasé). Entre
+# deux commandes, son absence est la règle.
+if [ -e /opt/fidfh/.secrets-export.env ]; then
+	[ -s /opt/fidfh/.secrets-export.env ] && ok "secrets des clients déclarés (export)" || ko "export des secrets vide"
+else
+	ok "aucun fichier de relais de secrets entre deux commandes (.secrets-export.env)"
+fi
 fidfh_resume
