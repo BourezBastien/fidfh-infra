@@ -1,0 +1,63 @@
+name: Contrôle depuis l'extérieur
+
+# Ce qu'un visiteur d'Internet peut joindre, éprouvé depuis une machine hors
+# de l'infrastructure (un exécutant GitHub). Lancé à la main autant de fois
+# que voulu : de l'intérieur, ce point de vue n'existe pas — les VM atteignent
+# l'hôte par ses ponts, jamais par son adresse publique, et la source externe
+# que role.sh sait simuler sur l'hôte reste sur l'hôte.
+#
+# Attendu (docs/production.md, docs/decisions.md — 2026-12-12) :
+#   - ports 22, 8006 et 3128 de l'hôte : fermés à tous, hors adresse
+#     d'administration et VM du VPN ;
+#   - vpn.fidfh.org : tableau de bord et API en 404, console de Keycloak
+#     Interne en 403 ; restent publics la porte du SSO (200) et les routes du
+#     client NetBird (éprouvées par les contrôles de la pile proxy) ;
+#   - id.fidfh.org : console en 403, realm public servi (témoin de cheminement).
+#
+# Un « 000 » sur le témoin dit que l'exécutant n'atteint pas le site ( Cloudflare
+# peut refuser la machine elle-même) : rien d'autre ne peut alors être conclu.
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  externe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Ports de l'hôte — SSH (22), console Proxmox (8006), proxy SPICE (3128) fermés
+        run: |
+          rc=0
+          for port in 22 8006 3128; do
+            if timeout 8 bash -c "exec 3<>/dev/tcp/213.246.57.151/$port" 2>/dev/null; then
+              echo "ECHEC : port $port OUVERT à tous"; rc=1
+            else
+              echo "OK    port $port fermé (aucune réponse)"
+            fi
+          done
+          exit $rc
+
+      - name: Sites publics — ce qui doit répondre, ce qui doit être refusé
+        run: |
+          code() { curl -s -m 20 -o /dev/null -w '%{http_code}' "$1" || echo 000; }
+          rc=0
+          attendu() {
+            attendu=$1; shift
+            for url in "$@"; do
+              obtenu=$(code "$url")
+              if [ "$obtenu" = "$attendu" ]; then echo "OK    $obtenu $url"
+              else echo "ECHEC $obtenu (attendu $attendu) $url"; rc=1; fi
+            done
+          }
+          echo "== témoins : l'exécutant atteint les sites"
+          attendu 200 \
+            https://id.fidfh.org/realms/fidfh-public/.well-known/openid-configuration \
+            https://vpn.fidfh.org/auth/realms/fidfh-interne/.well-known/openid-configuration
+          [ $rc -eq 0 ] || { echo "L'exécutant n'atteint pas les sites : la suite ne conclut rien."; exit $rc; }
+          echo "== consoles : refusées"
+          attendu 403 https://id.fidfh.org/admin/ https://vpn.fidfh.org/auth/admin/
+          echo "== tableau de bord et API de NetBird : absents"
+          attendu 404 https://vpn.fidfh.org/ https://vpn.fidfh.org/api/users
+          exit $rc
