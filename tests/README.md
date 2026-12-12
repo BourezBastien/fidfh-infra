@@ -113,6 +113,13 @@ bash tests/batterie/batterie.sh --suite-redemarrage
 #   fois les conteneurs levés, avec trois essais par pile
 ```
 
+Un contrôle de pile qui ne dit rien n'est pas un contrôle. Un `check.sh`
+rendu vide — un arrêt franc de la VM dans les secondes qui suivent la copie de
+la pile pouvait le laisser ainsi, et `role.sh` pousse désormais cette copie sur
+le disque et en contrôle les sommes (`docs/decisions.md`, 2026-12-12) — passe
+toujours. Là où la batterie lit un contrôle (S3, S4), zéro ligne « OK » compte
+donc pour un échec, et `role.sh` fait de même à la fin de chaque commande.
+
 ### Le jouet de navigation et les navigateurs automatisés
 
 `tests/batterie/connexion.py` joue le rôle d'un navigateur pour les tests A,

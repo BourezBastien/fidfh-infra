@@ -429,7 +429,11 @@ t_S3() {
 #     un défaut, pas une lenteur (ce premier redémarrage en a montré deux :
 #     routeur du VPN sans son verrou d'iptables, Prometheus non relancé).
 # Ce qui est compté : une ligne « ECHEC », un script « ARRÊT », une « ERREUR »
-# fatale — ou un contrôle qui sort en erreur sans rien dire.
+# fatale — ou un contrôle qui sort en erreur sans rien dire, et un contrôle qui
+# ne dit rien du tout. Un check.sh VIDE passe toujours : vu le 2026-12-12 sur
+# la VM sfu, où un arrêt franc six secondes après la copie de la pile avait
+# laissé ses fichiers vides — et S3 comme S4 « OK ». Zéro ligne « OK » est donc
+# un échec, nommé.
 # Le script lu dans la VM : $1 la pile, puis le rôle, l'environnement, le
 # préfixe des noms et l'adresse. Le code de sortie passe par la dernière ligne.
 # L'entrée standard du contrôle est vide : le script arrive par elle, et une
@@ -439,8 +443,11 @@ S3_CONTROLE='
 cd "/opt/fidfh/$1" || exit 3
 shift
 export FIDFH_ROLE="$1" FIDFH_ENV="$2" FIDFH_PREFIX="$3" FIDFH_IP="$4"
-bash check.sh </dev/null 2>&1
-echo "CODE_DU_CONTROLE $?"
+sortie=$(bash check.sh </dev/null 2>&1)
+code=$?
+printf "%s\n" "$sortie"
+[ "$(printf "%s\n" "$sortie" | grep -c "  OK  ")" -ge 1 ] || echo "AUCUN_CONTROLE : check.sh n a rien contrôlé (vide ou interrompu)"
+echo "CODE_DU_CONTROLE $code"
 '
 # s3_une_vm RÔLE DOSSIER : écrit « ok », ou le détail de l échec, dans DOSSIER/RÔLE.
 s3_une_vm() {
@@ -466,7 +473,7 @@ ETAT
 	for essai in 1 2 3; do
 		dans_vm_args "$ip" "$(fidfh_stack "$role")" "$role" "$FIDFH_ENV" "$FIDFH_PREFIX" "$ip" <<<"$S3_CONTROLE" >"$D/$role.sortie" 2>&1
 		code=$(sed -n 's/^CODE_DU_CONTROLE //p' "$D/$role.sortie" | tail -n 1)
-		if [ "${code:-sans}" = 0 ] && ! grep -q -E 'ECHEC|ARRÊT|^ERREUR' "$D/$role.sortie"; then
+		if [ "${code:-sans}" = 0 ] && ! grep -q -E 'ECHEC|ARRÊT|^ERREUR|AUCUN_CONTROLE' "$D/$role.sortie"; then
 			echo ok >"$D/$role"; return
 		fi
 		[ "$essai" -lt 3 ] || break
@@ -474,8 +481,8 @@ ETAT
 		sleep $((essai * 40))
 	done
 	{
-		printf '%s ligne(s) en échec, code %s' "$(grep -c -E 'ECHEC|ARRÊT' "$D/$role.sortie")" "${code:-inconnu}"
-		grep -m 2 -E 'ECHEC|ARRÊT|^ERREUR' "$D/$role.sortie" | sed 's/^ */ : /' | cut -c1-150 | tr '\n' ' '
+		printf '%s ligne(s) en échec, code %s' "$(grep -c -E 'ECHEC|ARRÊT|AUCUN_CONTROLE' "$D/$role.sortie")" "${code:-inconnu}"
+		grep -m 2 -E 'ECHEC|ARRÊT|^ERREUR|AUCUN_CONTROLE' "$D/$role.sortie" | sed 's/^ */ : /' | cut -c1-150 | tr '\n' ' '
 		echo
 	} >"$D/$role"
 }
@@ -726,18 +733,23 @@ t_S4() {
 		return
 	fi
 	# Déverrouillée : SSH revient (5 minutes au plus), la pile passe ses contrôles.
+	# Un contrôle qui ne dit rien n'est pas un contrôle : zéro ligne « OK »
+	# compte pour un échec (un check.sh vide passe toujours — vu le 2026-12-12).
 	n=0
 	while [ "$n" -lt 60 ] && ! joignable "$ip"; do n=$((n + 1)); sleep 5; done
 	if [ "$n" -ge 60 ]; then
-		extrait=$(s4_console "$socket" 8 6 | sans_phrase "$phrase" | tr '\n' ';')
+		extrait=$(s4_console "$socket" 8 6 | sans_phrase "$phrase" | tr '\n' ';' | cut -c1-700)
 		echec S4 "la VM ne revient pas en SSH dans les 5 min après la phrase ; console : $extrait"
 		return
 	fi
 	controle=$(dans_vm_args "$ip" "$(fidfh_stack "$role")" "$role" 2>/dev/null <<'CONTROLE' || true
-cd "/opt/fidfh/$1" || exit 1
-FIDFH_ROLE=$2 bash check.sh 2>&1 | /usr/bin/grep -c -E 'ECHEC|ARRÊT' || true
+cd "/opt/fidfh/$1" || exit 3
+sortie=$(FIDFH_ROLE=$2 bash check.sh </dev/null 2>&1)
+echecs=$(printf '%s\n' "$sortie" | /usr/bin/grep -c -E 'ECHEC|ARRÊT' || true)
+[ "$(printf '%s\n' "$sortie" | /usr/bin/grep -c '  OK  ')" -ge 1 ] || echecs=$((echecs + 1))
+echo "$echecs"
 CONTROLE
-)
+	)
 	[ "${controle:-1}" = 0 ] || { echec S4 "la pile sfu ne passe pas ses contrôles après le déverrouillage ($controle)"; return; }
 	# Tang relancé (la remise s4_tang ne reste en attente que si ceci échoue).
 	systemctl start tangd.socket

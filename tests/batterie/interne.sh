@@ -39,8 +39,18 @@ tunnel=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{print $4}' | head -n 1)
 echo "conteneur=${conteneur} gestion=${services% *} signal=${services#* } tunnel=${tunnel:-aucun}"
 ETAT
 }
-# poste_connecte : l'appareil est-il inscrit et son tunnel monté ?
-poste_connecte() { [[ "$(poste_etat)" == "conteneur=running gestion=connecte signal=connecte tunnel=100."* ]]; }
+# poste_passe_flux : le tunnel laisse-t-il passer un flux ? La porte de la VM
+# du VPN (HTTPS, ouverte à tout appareil inscrit) répond depuis l'appareil.
+poste_passe_flux() { [ "$(sonde "$(poste_ip)" "$(fidfh_ip vpn):443")" != aucun ]; }
+# poste_connecte : l'appareil est-il inscrit, son tunnel monté — et qui passe un
+# flux ? NetBird dit « connecte » à ses services et pose l'adresse du tunnel
+# avant que le premier paquet passe : quelques secondes encore. I2 a sondé ses
+# dix-huit ports à cet instant, n'en a trouvé aucun, puis les noms internes ont
+# été servis par ce même tunnel (2026-12-12). Attendre un flux, pas une étiquette.
+poste_connecte() {
+	[[ "$(poste_etat)" == "conteneur=running gestion=connecte signal=connecte tunnel=100."* ]] &&
+		poste_passe_flux
+}
 # poste_coupe : le tunnel est-il absent (client arrêté ou appareil révoqué) ?
 poste_coupe() { ! poste_etat | grep -q 'tunnel=100\.'; }
 # poste_client stop|start : arrête ou remet en service le client NetBird de la VM
@@ -584,15 +594,32 @@ t_M4() {
 # règle du conteneur arrêté ne parle qu'après 10 minutes sans nouvelles (et
 # 2 minutes de persistance), celle du disque après 10 minutes au-dessus de 85 %.
 t_M5() {
-	local n=0 avant_c avant_d apres_c apres_d conteneur="" disque="" levee_c="" levee_d=""
+	local n=0 avant_c avant_d apres_c apres_d conteneur="" disque="" levee_c="" levee_d="" arret=""
 	read -r -a avant_c <<<"$(livraisons ConteneurArrete)"
 	read -r -a avant_d <<<"$(livraisons DisqueSature)"
-	dans_vm "$(fidfh_ip sfu)" <<'SOUCCI' >/dev/null 2>&1
-cd /opt/fidfh/sfu || exit 1
-docker compose stop >/dev/null 2>&1
+	# L'arrêt demandé doit avoir pris. Un conteneur qui tourne encore ne
+	# déclenchera rien, et l'essai attendrait vingt minutes pour rien (vu le
+	# 2026-12-12 : « docker compose stop » avait refusé — compose.yaml revenu
+	# vide d'un arrêt franc six secondes après la copie de la pile —, et l'essai
+	# n'en a rien dit). La dernière ligne dit « arrêté », ou pourquoi non.
+	arret=$(dans_vm "$(fidfh_ip sfu)" 2>&1 <<'SOUCCI'
+cd /opt/fidfh/sfu || { echo "le dossier de la pile est absent"; exit 1; }
+docker compose stop >/dev/null 2>&1 || { echo "docker compose stop refusé : $(docker compose stop 2>&1 | tail -n 1 | cut -c1-140)"; exit 1; }
+[ -z "$(docker compose ps --status running -q 2>/dev/null)" ] || { echo "un conteneur tourne encore après l'arrêt demandé"; exit 1; }
 lecture=$(df -B1 --output=size,avail / | tail -n 1)
-fallocate -l $(((${lecture#* } - ${lecture% *} / 10))) /var/tmp/fidfh-disque-plein 2>/dev/null
+fallocate -l $(((${lecture#* } - ${lecture% *} / 10))) /var/tmp/fidfh-disque-plein 2>/dev/null || { echo "le disque n'a pas pu être rempli (fallocate refusé)"; exit 1; }
+echo "arrêté"
 SOUCCI
+	)
+	if [ "${arret##*$'\n'}" != "arrêté" ]; then
+		dans_vm "$(fidfh_ip sfu)" <<'SOUCCI' >/dev/null 2>&1
+rm -f /var/tmp/fidfh-disque-plein
+cd /opt/fidfh/sfu || exit 1
+docker compose start >/dev/null 2>&1
+SOUCCI
+		echec M5 "conteneur arrêté : l'arrêt demandé n'a pas pris — ${arret//$'\n'/ ; }"
+		return
+	fi
 	while [ -z "$conteneur" ] || [ -z "$disque" ]; do
 		[ -z "$conteneur" ] && alertes_recues | grep -qx "ConteneurArrete sfu" && conteneur=1
 		[ -z "$disque" ] && alertes_recues | grep -qx "DisqueSature sfu" && disque=1

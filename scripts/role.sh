@@ -98,6 +98,18 @@ vm_ssh() {
 		"bastien@$IP" "sudo -n env FIDFH_ENV=$ENV FIDFH_ROLE=$ROLE FIDFH_IP=$IP FIDFH_PREFIX=$FIDFH_PREFIX $*"
 }
 
+# controler_pile PILE : les contrôles d'une pile, dans la VM, leur sortie montrée
+# telle quelle. Échouent-ils, la commande s'arrête (piège ERR). Ne disent-ils
+# rien — aucune ligne « OK » : un check.sh VIDE passe toujours —, elle s'arrête
+# aussi, et le dit (vu le 2026-12-12). L'entrée standard du contrôle est vide :
+# une commande du contrôle qui la lirait avalerait la fin du script.
+controler_pile() {
+	local sortie
+	sortie=$(vm_ssh "sh -c 'cd /opt/fidfh/$1 && bash check.sh </dev/null'") || { printf '%s\n' "$sortie"; return 1; }
+	printf '%s\n' "$sortie"
+	grep -q '  OK  ' <<<"$sortie" || die "les contrôles de la pile $1 n'ont rien contrôlé : ni « OK » ni « ECHEC » (check.sh vide ou interrompu)"
+}
+
 # --- 1. La VM -------------------------------------------------------------------
 etape "$NAME ($ROLE, $ENV) : VM $VMID sur $IP — applications : $(fidfh_apps "$ROLE")"
 if ! qm status "$VMID" >/dev/null 2>&1; then
@@ -230,7 +242,22 @@ echo "  pare-feu, sshd par clé, fail2ban, CrowdSec, node_exporter : appliqués"
 # --- 3. Briques communes : Docker, cadvisor --------------------------------------
 etape "Docker et briques communes"
 vm_ssh "sh -c 'mkdir -p /opt/fidfh && chmod 700 /opt/fidfh'"
-tar -C "$REPO_DIR/stacks" -cf - common "${PILES[@]}" | vm_ssh "tar -xf - -C /opt/fidfh"
+# La pile arrive par un tar sur l'entrée standard de SSH. Trois précautions,
+# d'un arrêt franc six secondes après une copie — la batterie le fait (S4 : Tang
+# coupé, la VM sfu éteinte durement) et le 2026-12-12 il a laissé quatre
+# fichiers VIDES dans la VM : compose.yaml, install.sh, check.sh. Vides,
+# install.sh ne faisait rien et check.sh ne trouvait rien à redire : « ROLE sfu
+# test : OK ». Seuls étaient intacts les fichiers posés par renommage (.env).
+#   - « sync -f » pousse sur le disque ce qui vient d'être écrit avant d'aller
+#     plus loin : plus rien à perdre à un arrêt franc ;
+#   - chaque fichier copié doit porter le somme de contrôle de sa source :
+#     vide, tronqué ou manquant, la commande s'arrête en le disant ;
+#   - un contrôle qui ne dit rien n'est pas un contrôle (controler_pile).
+tar -C "$REPO_DIR/stacks" -cf - common "${PILES[@]}" | vm_ssh "sh -c 'tar -xf - -C /opt/fidfh && sync -f /opt/fidfh'"
+( cd "$REPO_DIR/stacks" && find common "${PILES[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum ) |
+	vm_ssh "sh -c 'cd /opt/fidfh && sha256sum --quiet -c -'" ||
+	die "les fichiers de la pile copiés dans la VM diffèrent du dépôt (vide, tronqué ou manquant — voir ci-dessus) ; relancer la commande"
+echo "  pile copiée dans la VM, sur le disque, et conforme au dépôt (sommes de contrôle)"
 vm_ssh "sh -c 'cd /opt/fidfh/common && bash install-commun.sh'"
 
 # --- 4. Secrets partagés et faisceau de confiance ---------------------------------
@@ -367,7 +394,7 @@ apporter_faisceau
 
 for pile in "${PILES[@]}"; do
 	etape "Contrôles de la pile $pile (check.sh, dans la VM)"
-	vm_ssh "sh -c 'cd /opt/fidfh/$pile && bash check.sh'"
+	controler_pile "$pile"
 done
 
 # Les secrets que cette pile déclare pour les autres (clients SSO) : rapportés
@@ -446,11 +473,11 @@ if [ "${redemarrage:-0}" = 1 ]; then
 	echo "  VM redémarrée : ${coeurs} processeur(s), ${memoire} Mio, conformes à la table des machines"
 	for pile in "${PILES[@]}"; do
 		etape "Contrôles de la pile $pile après le redémarrage (check.sh, dans la VM)"
-		if ! vm_ssh "sh -c 'cd /opt/fidfh/$pile && bash check.sh'"; then
+		if ! controler_pile "$pile"; then
 			# Les conteneurs reprennent encore : un second essai.
 			etape "Contrôles de $pile : nouvel essai dans 30 s, le temps que les conteneurs reprennent"
 			sleep 30
-			vm_ssh "sh -c 'cd /opt/fidfh/$pile && bash check.sh'"
+			controler_pile "$pile"
 		fi
 	done
 fi
