@@ -432,11 +432,14 @@ t_S3() {
 # fatale — ou un contrôle qui sort en erreur sans rien dire.
 # Le script lu dans la VM : $1 la pile, puis le rôle, l'environnement, le
 # préfixe des noms et l'adresse. Le code de sortie passe par la dernière ligne.
+# L'entrée standard du contrôle est vide : le script arrive par elle, et une
+# commande du contrôle qui la lit avalerait la fin du script (vu à l'essai à
+# blanc : le contrôle de frappe, seul, ne rendait jamais son code).
 S3_CONTROLE='
 cd "/opt/fidfh/$1" || exit 3
 shift
 export FIDFH_ROLE="$1" FIDFH_ENV="$2" FIDFH_PREFIX="$3" FIDFH_IP="$4"
-bash check.sh 2>&1
+bash check.sh </dev/null 2>&1
 echo "CODE_DU_CONTROLE $?"
 '
 # s3_une_vm RÔLE DOSSIER : écrit « ok », ou le détail de l échec, dans DOSSIER/RÔLE.
@@ -447,15 +450,16 @@ s3_une_vm() {
 		n=$((n + 1)); [ "$n" -lt 120 ] || { echo "non revenue" >"$D/$role"; return; }
 		sleep 5
 	done
-	# La pile se lève tant qu'un conteneur est encore en création, en reprise,
-	# en pause, ou que sa vérification de santé n'a pas conclu.
+	# La pile se lève tant que Docker ne répond pas, qu'un conteneur est encore
+	# en création, en reprise, en pause, ou que sa vérification de santé n'a
+	# pas conclu.
 	n=0
 	while true; do
 		sortie=$(dans_vm_args "$ip" <<'ETAT' 2>/dev/null
-docker ps -a --format '{{.State}} {{.Status}}'
+docker ps -a --format '{{.State}} {{.Status}}' 2>&1
 ETAT
 		) || sortie="injoignable"
-		grep -q -E '^(created|restarting|paused) |healthstarting' <<<"$sortie" || break
+		grep -q -E 'injoignable|Cannot connect|is the docker daemon running|permission denied|^(created|restarting|paused) |healthstarting' <<<"$sortie" || break
 		n=$((n + 1)); [ "$n" -lt 60 ] || break
 		sleep 10
 	done
@@ -466,7 +470,8 @@ ETAT
 			echo ok >"$D/$role"; return
 		fi
 		[ "$essai" -lt 3 ] || break
-		sleep 30
+		# Un service qui vient de démarrer peut être lent : les essais s'espacent.
+		sleep $((essai * 40))
 	done
 	{
 		printf '%s ligne(s) en échec, code %s' "$(grep -c -E 'ECHEC|ARRÊT' "$D/$role.sortie")" "${code:-inconnu}"
