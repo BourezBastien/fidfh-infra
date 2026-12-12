@@ -406,25 +406,23 @@ controle ".env : droits" "600" "$(stat -c '%a' .env 2>/dev/null || echo absent)"
 # Les fichiers de relais (.secrets-export*.env) n'existent que le temps d'une
 # commande de machine : role.sh les rapporte sur l'hôte, puis les détruit
 # (écrasés). Entre deux commandes, leur absence est la règle.
-relais=$(find /opt/fidfh -maxdepth 1 -name '.secrets*.env' -type f 2>/dev/null | tr '\n' ' ')
-if [ -n "$relais" ]; then
-	controle "fichiers de relais de secrets encore présents (retirés en fin de commande)" "" "$relais"
-else
-	ok "aucun fichier de relais de secrets entre deux commandes (/opt/fidfh/.secrets*.env)"
-fi
 if [ -f /opt/fidfh/.secrets-export.env ]; then
 	controle "secrets exportés : droits" "600" "$(stat -c '%a' /opt/fidfh/.secrets-export.env)"
 	controle "secrets exportés : nombre de lignes" "4" \
 		"$(/usr/bin/grep -c '^SSO_INTERNE_[A-Z]*=' /opt/fidfh/.secrets-export.env || true)"
 else
-	ko "fichier des secrets exportés absent (/opt/fidfh/.secrets-export.env)"
+	ok "aucun fichier de relais de secrets entre deux commandes (/opt/fidfh/.secrets*.env)"
 fi
 # La clé de mise en route des appareils de test va à la seule VM « poste », par
 # un fichier à part : jamais dans le fichier commun, que chaque VM reçoit.
 pour_poste=/opt/fidfh/.secrets-export-pour-poste.env
 if [ "$FIDFH_ENV" = test ]; then
-	controle "clé des appareils de test : exportée à part, pour la VM « poste » (droits, lignes)" "600 1" \
-		"$(stat -c '%a' "$pour_poste" 2>/dev/null || echo absent) $(/usr/bin/grep -c '^NETBIRD_SETUP_KEY=.\+' "$pour_poste" 2>/dev/null || true)"
+	if [ -e "$pour_poste" ]; then
+		controle "clé des appareils de test : exportée à part, pour la VM « poste » (droits, lignes)" "600 1" \
+			"$(stat -c '%a' "$pour_poste" 2>/dev/null || echo absent) $(/usr/bin/grep -c '^NETBIRD_SETUP_KEY=.\+' "$pour_poste" 2>/dev/null || true)"
+	else
+		ok "clé des appareils de test : aucun fichier de relais entre deux commandes ($pour_poste)"
+	fi
 else
 	if [ -e "$pour_poste" ]; then
 		ko "clé d appareil de test exportée hors test ($pour_poste)"
