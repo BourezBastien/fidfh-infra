@@ -380,7 +380,7 @@ netbird() {
 	echo "  2. choisir « Login with setup key » et coller la clé ci-dessous ;"
 	echo "  3. l'appareil apparaît dans le tableau de bord (https://$(nom_public_vpn)) et"
 	echo "     atteint alors les noms internes (suite, messagerie, intranet,"
-	echo "     supervision) et l'hôte Proxmox (SSH et console)."
+	echo "     monitoring) et l'hôte Proxmox (SSH et console)."
 	cle=$(vers_vm "$ip_vpn" sed -n 's/^NETBIRD_SETUP_KEY=//p' /opt/fidfh/vpn/.env)
 	[ -n "$cle" ] || { echo "erreur : aucune clé d'inscription « fidfh » dans le .env de la VM du VPN" >&2; exit 1; }
 	echo
