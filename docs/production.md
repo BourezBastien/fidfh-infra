@@ -2,7 +2,7 @@
 
 Ce guide s'adresse à l'administrateur de FIDFH, pas à un DevOps : tout le
 déploiement se fait d'un seul geste par l'infrastructure (scripts et machines),
-et il ne reste que cinq gestes humains, listés plus bas.
+et il ne reste que quatre gestes humains, listés plus bas.
 
 ## Ce qui se passe (sans vous)
 
@@ -19,7 +19,7 @@ heures** ; un journal par machine reste sur l'hôte
 
 À la fin, l'infrastructure annonce que la production est servie. Rien n'est
 encore utilisable : personne ne peut se connecter — c'est normal, il manque
-vos comptes et vos récepteurs d'alertes. Les cinq gestes ci-dessous y pourvoient,
+vos comptes et vos récepteurs d'alertes. Les gestes ci-dessous y pourvoient,
 dans cet ordre.
 
 Avant toute chose, clonez ce dépôt sur votre poste (ou mettez-le à jour) :
@@ -27,45 +27,37 @@ les gestes se lancent depuis son dossier, dans Git Bash.
 
 Ils rejoignent l'hôte par SSH avec votre clé : `~/.ssh/fidfh_ed25519` par
 défaut, ou celle que vous nommez dans `FIDFH_CLE_SSH` — dans les deux cas une
-clé autorisée pour `bastien` sur l'hôte.
+clé autorisée pour `bastien` sur l'hôte, et depuis votre adresse fixe ou par
+le VPN : le pare-feu de l'hôte n'ouvre SSH qu'à ces deux sources.
 
-## Le premier geste : la feuille des identifiants
+## Les identifiants
 
-Chaque machine et chaque pile a tiré ses secrets au hasard. Cette commande les
-affiche une fois, pour que vous les rangiez dans votre gestionnaire de mots de
-passe :
-
-```bash
-bash scripts/prod-depuis-le-poste.sh identifiants
-```
-
-Elle refuse tant que la production n'est pas déployée. L'écran porte des
-valeurs sensibles : ne pas l'enregistrer, ne pas le coller dans une
-conversation. On y trouve, par machine, la phrase de passe LUKS de secours et
-le mot de passe console de `bastien` ; par pile, ses comptes
-d'administration : les deux Keycloak (administrateur du realm `master`, et le
-compte d'amorçage `bastien` du realm), le « Administrator » de chaque site
-Frappe, l'utilisateur 1 de chaque Drupal, l'administrateur de Grafana.
+Chaque machine et chaque pile a tiré ses secrets au hasard. Ils ont été remis
+une seule fois, à la mise en service (12 décembre 2026), et rangés par
+l'administrateur dans son gestionnaire de mots de passe ; l'infrastructure
+n'en garde plus de feuille, ni sur le poste ni sur l'hôte. Un identifiant
+égaré se lit sur sa machine, clé par clé, par SSH (le `.env` de sa pile, en
+root) — jamais un `.env` en entier.
 
 Les comptes d'amorçage `bastien` des deux Keycloak existent pour casser le
 cercle : sans eux, personne ne peut se connecter. Celui de Keycloak Public
-change son mot de passe à sa première connexion (à la console, par le VPN) ;
-celui de Keycloak Interne garde celui de la feuille : la commande de la
-machine « vpn » s'en est servie pour amorcer NetBird, et il reste
-l'administrateur du domaine NetBird. Votre **vrai** compte (avec votre
-adresse) et ceux de vos clients se créent ensuite dans la console de
-Keycloak Public — par le VPN —, jamais par l'infrastructure.
+change son mot de passe à sa première connexion ; celui de Keycloak Interne
+garde le sien : la commande de la machine « vpn » s'en est servie pour amorcer
+NetBird, et il reste administrateur du domaine NetBird. Votre **vrai** compte
+(avec votre adresse) et ceux de vos clients se créent ensuite dans la console
+de Keycloak Public — par le VPN ou depuis votre adresse fixe —, jamais par
+l'infrastructure. Sur Keycloak Interne, l'inscription libre est fermée pour de
+bon : un compte y naît de l'administrateur.
 
-## Le deuxième geste : la double authentification de l'interface Proxmox
+## Le premier geste : la double authentification de l'interface Proxmox
 
-Dans un navigateur : `https://213.246.57.151:8006`, utilisateur
-`bastien@pam`, mot de passe lu sur l'hôte dans `/root/fidfh/secrets.txt`
-(à lire en SSH, à garder dans votre gestionnaire ; le fichier ne sert plus
-une fois la double authentification en place — dites-le à l'infrastructure,
-qui l'efface). Listes des utilisateurs → **TFA** → ajouter **TOTP** (scanner le QR
+Dans un navigateur : `https://213.246.57.151:8006` (depuis votre adresse fixe,
+ou par le VPN), utilisateur `bastien@pam`, mot de passe dans votre gestionnaire
+de mots de passe (remis à la mise en service ; l'hôte n'en garde plus de
+copie). Listes des utilisateurs → **TFA** → ajouter **TOTP** (scanner le QR
 avec l'application d'authentification) et les clés de récupération.
 
-## Le troisième geste : NetBird, le VPN de l'administration
+## Le deuxième geste : NetBird, le VPN de l'administration
 
 L'infrastructure a fait la première connexion au tableau de bord NetBird : au
 déploiement de la machine « vpn », elle s'y connecte avec le compte d'amorçage
@@ -82,17 +74,23 @@ marche :
 Installer le client NetBird (`netbird.io/downloads`) sur votre PC et votre
 téléphone, « Login with setup key », coller la clé. Vos appareils atteignent
 alors les noms internes (`suite`, `messagerie`, `intranet`, `monitoring`) et
-l'hôte Proxmox (SSH et console), et vous accédez aux consoles des deux Keycloak
-(réservées au VPN).
+l'hôte Proxmox (SSH et console), et vous accédez aux consoles des deux
+Keycloak (réservées au VPN et à votre adresse fixe). L'inscription par clé se
+fait de n'importe où : `vpn.fidfh.org` ne laisse ouvertes au public que les
+routes qui inscrivent un appareil et tiennent son tunnel. Tout le reste — le
+tableau de bord, son API, les consoles — ne répond qu'à votre adresse fixe et
+aux appareils du VPN ; d'ailleurs, `https://vpn.fidfh.org/` répond 404.
 
 Le compte `bastien` reste l'administrateur du domaine NetBird (tableau de bord
-`https://vpn.fidfh.org`, mot de passe de la feuille des identifiants). Votre
-vrai compte se crée ensuite dans la console de Keycloak Public — par le VPN —,
-jamais par l'infrastructure. Pour remplacer la clé d'inscription avant son
-terme : c'est à demander à l'infrastructure (une clé ne se lit qu'à sa
-création).
+`https://vpn.fidfh.org`, mot de passe dans votre gestionnaire de mots de
+passe). Votre vrai compte se crée ensuite dans la console de Keycloak
+Public — par le VPN ou depuis votre adresse fixe —, jamais par
+l'infrastructure. Pour remplacer la clé d'inscription avant son terme : c'est
+à demander à l'infrastructure (une clé ne se lit qu'à sa création). Dès que
+vos appareils sont inscrits : demandez aussi son retrait — une clé d'inscription
+qui ne sert plus n'a pas à rester valable.
 
-## Le quatrième geste : les alertes (e-mail et Discord)
+## Le troisième geste : les alertes (e-mail et Discord)
 
 ```bash
 bash scripts/prod-depuis-le-poste.sh alertes
@@ -106,7 +104,7 @@ relance la pile de supervision, et envoie une **alerte d'essai** : cherchez
 l'e-mail dans votre boîte et la notification dans le salon Discord, dans la
 minute. Rien reçu : dites-le à l'infrastructure, qui relira les journaux.
 
-## Le cinquième geste : rotation du jeton Cloudflare (en toute fin)
+## Le quatrième geste : rotation du jeton Cloudflare (en toute fin)
 
 Le jeton Cloudflare en place a servi pendant toute la construction. Quand la
 production tourne et que rien n'est à reprendre :

@@ -6,9 +6,6 @@
 #   bash scripts/prod-depuis-le-poste.sh <sous-commande>
 #
 # Sous-commandes :
-#   identifiants  la feuille des identifiants de production, affichée pour être
-#                 rangée dans le gestionnaire de mots de passe (rien n'écrit) ;
-#                 refuse tant que la production n'est pas déployée ;
 #   alertes       SMTP (o2switch) et webhook Discord de la supervision : posés
 #                 sur l'hôte, la pile monitoring relancée, une alerte d'essai
 #                 envoyée (à chercher dans la boîte mail et sur Discord) ;
@@ -21,20 +18,28 @@
 #                 certificats (proxy, vpn) relancées ; puis l'ancien jeton se
 #                 révoque dans le tableau de bord Cloudflare.
 #
-# Chaque valeur sensible est saisie ici, masquée, et ne voyage que par
-# l'entrée standard de SSH : jamais en argument d'une commande (où « ps » la
-# lirait), jamais dans un fichier du poste. Deux écrans montrent une valeur à
-# dessein — la feuille des identifiants et la clé d'inscription NetBird :
-# ne pas les enregistrer, ne pas les coller dans une conversation.
+# Il n'y a pas de feuille des identifiants : celle-ci a servi une seule fois,
+# à la mise en service (2026-12-12), puis a été retirée, avec les fichiers de
+# l'hôte qui la nourrissaient. Un identifiant se lit désormais sur sa machine,
+# clé par clé, par SSH — jamais un .env en entier.
+#
+# Chaque valeur saisie ici l'est, masquée, et ne voyage que par l'entrée
+# standard de SSH : jamais en argument d'une commande (où « ps » la lirait),
+# jamais dans un fichier du poste. Un seul écran montre une valeur à dessein —
+# la clé d'inscription NetBird : ne pas l'enregistrer, ne pas la coller dans
+# une conversation.
+#
+# La table des machines vient de la copie locale de ce dépôt
+# (stacks/common/lib.sh). Le dépôt sur l'hôte (/root/fidfh/fidfh-infra :
+# public, aucun secret) n'y est posé que le temps d'un geste qui relance une
+# machine, comme le font les commandes de machine.
 #
 # Variables d'environnement (facultatives) :
 #   FIDFH_HOTE         l'hôte Proxmox (défaut 213.246.57.151)
 #   FIDFH_UTILISATEUR  le compte SSH de l'hôte (défaut bastien)
 #   FIDFH_CLE_SSH      la clé privée (défaut ~/.ssh/fidfh_ed25519)
-#   FIDFH_ENV          prod par défaut ; test ne sert qu'à un essai
-#                      d'« identifiants » sur les machines de test
-#   FIDFH_MASQUE       toute valeur : « identifiants » n'affiche que les
-#                      longueurs (essai sans exposer les valeurs de test)
+#   FIDFH_ENV          prod par défaut ; test ne sert qu'à un essai sur les
+#                      machines de test
 
 set -euo pipefail
 
@@ -47,6 +52,7 @@ SECRETS=/root/fidfh/secrets/$ENVIRON
 CLE_AUTOM=/root/fidfh/factory/id_automation
 KNOWN=/root/fidfh/factory/known_hosts
 JOURNAUX=/root/fidfh/logs
+LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../stacks/common" && pwd)/lib.sh"
 
 command -v ssh >/dev/null || { echo "erreur : ssh introuvable (lancer depuis Git Bash)" >&2; exit 1; }
 [ -f "$CLE" ] || { echo "erreur : clé SSH absente : $CLE (FIDFH_CLE_SSH pour la viser)" >&2; exit 1; }
@@ -99,37 +105,42 @@ poser_secret() { # CHEMIN
 	sur_hote chmod 600 "$1"
 }
 
-# table_des_machines : « rôle vmid nom ip » des neuf machines de
-# l'environnement, lues de la table du dépôt sur l'hôte (une seule source).
-table_des_machines() {
-	ssh "${ssh_flags[@]}" "$UTILISATEUR@$HOTE" sudo -n env FIDFH_ENV="$ENVIRON" bash -s <<'MOTEUR'
-. /root/fidfh/fidfh-infra/stacks/common/lib.sh
-for role in proxy keycloak frappe drupal sfu vpn frappe-int drupal-int monitoring; do
-	read -r vmid nom pont ip _ <<< "$(fidfh_params "$role")"
-	printf '%s %s %s %s\n' "$role" "$vmid" "$nom" "$ip"
-done
+# assurer_depot : le dépôt public sur l'hôte (aucun secret n'y figure), là où
+# les commandes de machine le posent. Il n'y reste pas d'un geste à l'autre
+# (l'hôte ne garde pas de copie) : absent, il est cloné ; présent, mis à jour.
+assurer_depot() {
+	sur_hote bash -s <<'MOTEUR' >/dev/null
+set -eu
+DEPOT=/root/fidfh/fidfh-infra
+if [ ! -d "$DEPOT/.git" ]; then
+	mkdir -p /root/fidfh && chmod 700 /root/fidfh
+	git clone --quiet https://github.com/BourezBastien/fidfh-infra.git "$DEPOT"
+else
+	git -C "$DEPOT" pull --quiet --ff-only
+fi
 MOTEUR
 }
 
-# verifier_vm : refuser tant que les machines de l'environnement n'existent pas.
-verifier_vm() {
-	if ! ssh "${ssh_flags[@]}" "$UTILISATEUR@$HOTE" sudo -n env FIDFH_ENV="$ENVIRON" bash -s <<'MOTEUR'
-. /root/fidfh/fidfh-infra/stacks/common/lib.sh
-manquantes=0
-for role in proxy keycloak frappe drupal sfu vpn frappe-int drupal-int monitoring; do
-	read -r vmid nom _ <<< "$(fidfh_params "$role")"
-	if ! qm status "$vmid" >/dev/null 2>&1; then
-		echo "manquante : $nom (vmid $vmid)" >&2
-		manquantes=$((manquantes + 1))
-	fi
-done
-[ "$manquantes" -eq 0 ] || exit 1
-MOTEUR
-	then
-		echo "erreur : des machines de $ENVIRON manquent (détail ci-dessus) : production non déployée ?" >&2
-		return 1
-	fi
-	echo "les 9 machines de $ENVIRON sont là"
+# table_des_machines : « rôle vmid nom ip » des neuf machines de
+# l'environnement, lues de la table du dépôt d'où ce script est lancé (une
+# seule source : stacks/common/lib.sh). La bibliothèque est chargée en sous-coqille,
+# ses arrêts sur erreur désarmés : une ligne manque, rien n'arrête le geste.
+table_des_machines() {
+	[ -r "$LIB" ] || { echo "erreur : table des machines introuvable : $LIB" >&2; exit 1; }
+	(
+		export FIDFH_ENV="$ENVIRON"
+		set +e
+		set +E
+		set +o pipefail
+		trap - ERR
+		# shellcheck disable=SC1090
+		. "$LIB"
+		trap - ERR
+		for role in proxy keycloak frappe drupal sfu vpn frappe-int drupal-int monitoring; do
+			read -r vmid nom _ ip _ <<< "$(fidfh_params "$role")"
+			printf '%s %s %s %s\n' "$role" "$vmid" "$nom" "$ip"
+		done
+	)
 }
 
 # adresses : « rôle ip » des neuf machines.
@@ -137,13 +148,13 @@ adresses() {
 	table_des_machines | awk '{print $1, $4}'
 }
 
-# ip_de RÔLE : l'adresse de la machine, de la table de l'hôte.
+# ip_de RÔLE : l'adresse de la machine, de la table du dépôt.
 ip_de() {
 	local role=$1 ip ligne_role ligne_ip
 	while read -r ligne_role ligne_ip; do
 		[ "$ligne_role" = "$role" ] && ip=$ligne_ip
 	done <<< "$(adresses)"
-	[ -n "${ip:-}" ] || { echo "erreur : adresse de $role introuvable (table de l'hôte)" >&2; exit 1; }
+	[ -n "${ip:-}" ] || { echo "erreur : adresse de $role introuvable (table du dépôt)" >&2; exit 1; }
 	printf '%s' "$ip"
 }
 
@@ -156,7 +167,7 @@ nom_public_vpn() {
 	fi
 }
 
-# en_tete_secret : l'avertissement des deux écrans qui montrent une valeur.
+# en_tete_secret : l'avertissement de l'écran qui montre une valeur.
 en_tete_secret() {
 	echo "ATTENTION — cet écran porte des valeurs sensibles : ne pas l'enregistrer,"
 	echo "ne pas le coller dans une conversation. Ranger chaque valeur dans le"
@@ -199,111 +210,6 @@ attendre_role() {
 	done
 }
 
-# --- identifiants ----------------------------------------------------------------
-# La feuille est assemblée par un moteur en root sur l'hôte : il sait lire les
-# fichiers des VM (clés lues une par une, jamais un .env entier) et la table
-# des machines. En essai masqué (FIDFH_MASQUE), il n'affiche que des longueurs.
-identifiants() {
-	verifier_vm
-	en_tete_secret
-	sur_hote env FIDFH_ENV="$ENVIRON" MASQUE="${FIDFH_MASQUE:-}" bash -s <<'MOTEUR'
-. /root/fidfh/fidfh-infra/stacks/common/lib.sh
-# Une lecture qui échoue (clé absente d'un .env) est affichée comme telle,
-# pas une raison d'arrêter la feuille : le piège ERR de la bibliothèque et
-# l'arrêt sur erreur n'ont pas cours ici.
-trap - ERR
-set +e
-set +E
-set +o pipefail
-C_AUTOM=/root/fidfh/factory/id_automation
-KNOWN=/root/fidfh/factory/known_hosts
-# vm IP COMMANDE… : une commande simple (arguments séparés) en root DANS la VM,
-# par la clé d'automatisation de l'hôte. L'entrée standard n'y sert à rien.
-vm() {
-	local ip=$1
-	shift
-	ssh -i "$C_AUTOM" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
-		-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN" \
-		"bastien@$ip" sudo -n "$@" </dev/null
-}
-# cle_de PILE CLE IP : la valeur d'une seule clé du .env d'une pile — jamais le
-# fichier entier.
-cle_de() {
-	local valeur
-	valeur=$(vm "$3" sed -n "s/^$2=//p" "/opt/fidfh/$1/.env")
-	printf '%s' "$valeur"
-}
-# montrer LIBELLÉ VALEUR : la valeur, ou sa seule longueur en essai masqué ; une
-# valeur vide est une lecture qui n'a rien trouvé, dite comme telle.
-montrer() {
-	local libelle=$1 valeur=$2
-	if [ -z "$valeur" ]; then
-		printf '  %s : (absente : pile non déployée, ou clé absente du .env)\n' "$libelle"
-	elif [ -n "${MASQUE:-}" ]; then
-		printf '  %s : (%s caractères)\n' "$libelle" "${#valeur}"
-	else
-		printf '  %s : %s\n' "$libelle" "$valeur"
-	fi
-}
-# machine NOM : les deux valeurs que la fabrique a écrites pour la VM (0600),
-# lues clé par clé.
-machine() {
-	local nom=$1 luks console
-	luks=$(sed -n 's/^luks_passphrase=//p' "/root/fidfh/vms/$nom.txt")
-	console=$(sed -n 's/^bastien_password=//p' "/root/fidfh/vms/$nom.txt")
-	montrer "[$nom] phrase de passe LUKS de secours" "$luks"
-	montrer "[$nom] mot de passe console de bastien" "$console"
-}
-echo "== Feuille des identifiants de $FIDFH_ENV — à ranger dans le gestionnaire de mots de passe =="
-echo
-for role in proxy keycloak frappe drupal sfu vpn frappe-int drupal-int monitoring; do
-	read -r _ nom _ <<< "$(fidfh_params "$role")"
-	machine "$nom"
-done
-echo
-ip_frappe=$(fidfh_ip frappe)
-ip_frappe_int=$(fidfh_ip frappe-int)
-ip_drupal=$(fidfh_ip drupal)
-ip_drupal_int=$(fidfh_ip drupal-int)
-ip_keycloak=$(fidfh_ip keycloak)
-ip_vpn=$(fidfh_ip vpn)
-ip_monitoring=$(fidfh_ip monitoring)
-echo "[Keycloak Public — https://$(fidfh_fqdn id), VM $ip_keycloak]"
-montrer "administrateur du realm master (login admin)" "$(cle_de keycloak KEYCLOAK_ADMIN_PASSWORD "$ip_keycloak")"
-montrer "compte d'amorçage du realm fidfh-public (login bastien ; à changer à la première connexion)" "$(cle_de keycloak KEYCLOAK_AMORCAGE_PASSWORD "$ip_keycloak")"
-echo
-echo "[VPN, Keycloak Interne — https://$(fidfh_fqdn vpn), VM $ip_vpn]"
-montrer "administrateur du realm master (login admin)" "$(cle_de vpn KEYCLOAK_ADMIN_PASSWORD "$ip_vpn")"
-	montrer "compte d'amorçage du realm fidfh-interne (login bastien ; administrateur du domaine NetBird : la première connexion y est faite par la commande de la machine « vpn » ; mot de passe à changer quand vous le souhaitez)" "$(cle_de vpn KEYCLOAK_AMORCAGE_PASSWORD "$ip_vpn")"
-echo
-echo "[Frappe de la DMZ — VM $ip_frappe]"
-montrer "compte Administrator du site $(fidfh_fqdn formations)" "$(cle_de frappe ADMIN_PASSWORD "$ip_frappe")"
-montrer "compte Administrator du site $(fidfh_fqdn chat) (le même mot de passe)" "$(cle_de frappe ADMIN_PASSWORD "$ip_frappe")"
-montrer "compte Administrator du site $(fidfh_fqdn visio) (banc Suite, dossier suite)" "$(cle_de suite ADMIN_PASSWORD "$ip_frappe")"
-echo
-echo "[Frappe de la zone interne — VM $ip_frappe_int]"
-montrer "compte Administrator du site $(fidfh_fqdn messagerie)" "$(cle_de frappe ADMIN_PASSWORD "$ip_frappe_int")"
-montrer "compte Administrator du site $(fidfh_fqdn suite) (banc Suite, dossier suite)" "$(cle_de suite ADMIN_PASSWORD "$ip_frappe_int")"
-echo
-echo "[Drupal extranet — VM $ip_drupal]"
-montrer "utilisateur 1 du site $(fidfh_fqdn extranet)" "$(cle_de drupal DRUPAL_ADMIN_PASSWORD "$ip_drupal")"
-echo
-echo "[Drupal intranet — VM $ip_drupal_int]"
-montrer "utilisateur 1 du site $(fidfh_fqdn intranet)" "$(cle_de drupal DRUPAL_ADMIN_PASSWORD "$ip_drupal_int")"
-echo
-echo "[Supervision — VM $ip_monitoring]"
-montrer "administrateur de Grafana (login admin, https://$(fidfh_fqdn monitoring))" "$(cle_de monitoring GRAFANA_ADMIN_PASSWORD "$ip_monitoring")"
-echo
-echo "Notes : le mot de passe d'un compte d'amorçage de Keycloak Public ne vaut"
-echo "qu'avant le changement forcé de sa première connexion (à la console) ; celui"
-echo "du compte de Keycloak Interne vaut tel quel : la première connexion à NetBird"
-echo "y est faite par la commande de la machine « vpn ». La voie de secours de chaque"
-echo "Keycloak reste l'administrateur du realm master. Les autres secrets (bases,"
-echo "clients SSO, relais NetBird) ne sont pas des comptes : ils vivent dans le .env"
-echo "de leur pile, sur son disque chiffré, et ne s'affichent pas."
-MOTEUR
-}
-
 # --- alertes --------------------------------------------------------------------
 alertes() {
 	local smtp_host smtp_port smtp_user smtp_pass smtp_from smtp_to discord corps code ip
@@ -339,7 +245,8 @@ alertes() {
 		printf 'DISCORD_WEBHOOK_URL=%s\n' "$discord"
 	} | poser_secret "$SECRETS/monitoring.env"
 	unset smtp_pass
-	echo "relance de la pile monitoring…"
+	echo "dépôt sur l'hôte (public) posé à jour, relance de la pile monitoring…"
+	assurer_depot
 	sur_hote bash "$DEPOT/scripts/role.sh" monitoring "$ENVIRON" --arriere-plan
 	attendre_role monitoring 20
 	echo "envoi d'une alerte d'essai…"
@@ -409,6 +316,7 @@ cloudflare() {
 	echo "écriture du nouveau ($SECRETS/cloudflare.env, 0600, par l'entrée standard)…"
 	printf 'CF_API_TOKEN=%s\n' "$jeton" | poser_secret "$SECRETS/cloudflare.env"
 	unset jeton
+	assurer_depot
 	echo "lecture de la zone avec le nouveau jeton (plan : sans rien écrire)…"
 	if ! sur_hote env FIDFH_ENV="$ENVIRON" bash -s <<'MOTEUR'
 SECRETS=/root/fidfh/secrets/$FIDFH_ENV
@@ -433,12 +341,11 @@ MOTEUR
 }
 
 case ${1:-} in
-identifiants) identifiants ;;
 alertes) alertes ;;
 netbird) netbird ;;
 cloudflare) cloudflare ;;
 *)
-	echo "usage : bash scripts/prod-depuis-le-poste.sh <identifiants|alertes|netbird|cloudflare>" >&2
+	echo "usage : bash scripts/prod-depuis-le-poste.sh <alertes|netbird|cloudflare>" >&2
 	echo "  l'ordre des gestes de fin est dans docs/production.md" >&2
 	exit 2
 	;;

@@ -7,14 +7,19 @@
 #   bash pve.sh pare-feu-confirme   lever le minuteur : les règles restent
 #
 # Idempotent : chaque étape ne fait rien si c'est déjà conforme. Aucun secret
-# n'est affiché : les valeurs sensibles (mot de passe PAM de l'interface) sont
-# écrites dans /root/fidfh/, lisible par root seul, à lire par toi en SSH puis
-# à conserver dans ton gestionnaire de mots de passe.
+# n'est affiché. Le seul que pose ce script — le mot de passe PAM de
+# l'interface (bastien@pam) — l'est une fois, à la création de l'utilisateur,
+# dans /root/fidfh/secrets.txt, lisible par root seul : à ranger dans ton
+# gestionnaire de mots de passe, puis à détruire (shred -u). Passé ce fichier,
+# le mot de passe n'est plus touché.
 #
 # Sécurité d'accès : le pare-feu de l'hôte est armé avec un minuteur de retour
 # arrière ; si ta session SSH tombe et que tu ne confirmes pas dans les
-# 3 minutes, les règles repassent à « enable: 0 ». Ton IP d'administration est
-# prise automatiquement dans SSH_CLIENT (ou FIDFH_ADMIN_IP).
+# 3 minutes, les règles repassent à « enable: 0 ». L'adresse d'administration
+# est l'adresse fixe de l'administrateur (ADMIN_IP_PAR_DEFAUT, ci-dessous ;
+# FIDFH_ADMIN_IP en désigne une autre) — jamais la source de la session : par
+# le VPN, ce serait l'adresse de la VM du VPN, et les règles perdraient
+# l'adresse fixe.
 #
 # Détails et sources : docs/decisions.md.
 
@@ -36,12 +41,16 @@ chmod 700 "$FIDFH_DIR"
 die() { echo "erreur : $*" >&2; exit 1; }
 etape() { echo; echo "== $*"; }
 
-# IP d'administration : source de la session SSH courante, sinon variable.
-ADMIN_IP=${FIDFH_ADMIN_IP:-}
-if [ -z "$ADMIN_IP" ] && [ -n "${SSH_CLIENT:-}" ]; then
-	ADMIN_IP=$(printf '%s' "$SSH_CLIENT" | awk '{print $1}')
-fi
-[ -n "$ADMIN_IP" ] || die "IP d'administration inconnue : passer FIDFH_ADMIN_IP, ou lancer depuis une session SSH"
+# IP d'administration : l'adresse fixe de l'administrateur (décision du
+# 2026-12-12) — la seule adresse publique admise vers SSH, la console (8006) et
+# le proxy des consoles SPICE (3128), avec la VM du VPN pour les pairs du
+# tunnel. Elle figure dans ce dépôt public par choix : c'est un droit d'accès,
+# pas un secret — et le pare-feu de l'hôte ne l'ouvre qu'à elle.
+ADMIN_IP_PAR_DEFAUT=81.49.164.105
+ADMIN_IP=${FIDFH_ADMIN_IP:-$ADMIN_IP_PAR_DEFAUT}
+case $ADMIN_IP in
+	'' | *[!0-9.]*) die "IP d'administration invalide : « $ADMIN_IP » (FIDFH_ADMIN_IP : une adresse IPv4)" ;;
+esac
 
 section_repos() {
 	etape "Dépôts APT : hors dépôt entreprise, mises à jour de sécurité automatiques"
@@ -98,26 +107,37 @@ section_utilisateur() {
 	etape "Utilisateur PVE bastien@pam (interface web, avec TOTP à activer par toi)"
 	# La liste est une table Unicode : le nom est entre bordures, sans ancre possible.
 	users_pve=$(pveum user list 2>/dev/null || true)
-	if ! /usr/bin/grep -q 'bastien@pam' <<< "$users_pve"; then
+	if /usr/bin/grep -q 'bastien@pam' <<< "$users_pve"; then
+		existant=1
+	else
 		pveum user add bastien@pam --comment "FIDFH : administration"
 		echo "  utilisateur créé"
+		existant=0
 	fi
 	pveum acl modify / --users bastien@pam --roles Administrator >/dev/null
 	echo "  rôle Administrator sur / confirmé"
-	if [ ! -f "$SECRETS" ] || ! /usr/bin/grep -q '^interface_web_password=' "$SECRETS" 2>/dev/null; then
+	# Le mot de passe de l'interface est posé une seule fois, à la création, et
+	# écrit dans $SECRETS. Passé ce fichier, il n'est plus touché : détruit
+	# (identifiant rangé dans le gestionnaire de mots de passe) ou non, il ne
+	# doit pas coûter un mot de passe neuf à chaque passage — c'était le cas,
+	# le test portant sur le fichier et non sur l'utilisateur (vu le
+	# 2026-12-12, avant la destruction demandée du fichier).
+	if [ "$existant" = 0 ]; then
 		local password
 		password=$(openssl rand -base64 18)
-		# Format chpasswd : utilisateur:motdepasse, sans espace autour du deux-points.
+		# Format chpasswd : utilisateur:motdepasse, sans espace autour des deux-points.
 		printf 'bastien:%s\n' "$password" | chpasswd
 		{
-			echo "# Valeurs à lire une fois, à conserver dans ton gestionnaire de mots de passe, puis à supprimer."
+			echo "# Valeur à lire une fois, à conserver dans ton gestionnaire de mots de passe, puis à détruire (shred -u)."
 			echo "# Généré le $(date '+%Y-%m-%d %H:%M')."
 			echo "interface_web_password=$password"
 		} > "$SECRETS"
 		chmod 600 "$SECRETS"
-		echo "  mot de passe PAM (re)posé, écrit dans $SECRETS"
+		echo "  mot de passe PAM posé, écrit dans $SECRETS"
+	elif /usr/bin/grep -q '^interface_web_password=' "$SECRETS" 2>/dev/null; then
+		echo "  mot de passe PAM : inchangé ; sa copie est toujours dans $SECRETS (à ranger dans le gestionnaire de mots de passe, puis : shred -u $SECRETS)"
 	else
-		echo "  mot de passe déjà dans $SECRETS : inchangé"
+		echo "  mot de passe PAM : inchangé (posé à la création ; plus aucun fichier ne le porte)"
 	fi
 	echo "  POUR LE TOTP : connecte-toi à https://213.246.57.151:8006 en bastien@pam"
 	echo "  (mot de passe du fichier), puis bouton « TFA » de la liste des utilisateurs → TOTP,"
@@ -216,13 +236,22 @@ section_crowdsec() {
 	echo "  à iptables_chains du bouncer (fait par le durcissement de chaque VM)"
 }
 
-# adresses_vpn : adresse interne de la VM du VPN de chaque environnement. Les
-# pairs du VPN y sont masqués : c'est elle qui joint SSH et la console.
+# adresses_vpn : adresse interne de la VM du VPN de production. Les pairs du
+# VPN y sont masqués : c'est elle qui joint SSH et la console. La VM du VPN de
+# test ne s'y ajoute que si FIDFH_ENV=test (machines de test recréées) : une
+# règle vers l'adresse qu'elle avait, pour une machine détruite, n'ouvre ce
+# droit à personne — et l'ouvrirait à la machine qui la recevrait un jour (vu
+# le 2026-12-12).
 adresses_vpn() {
 	local lib environnement
 	lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../stacks/common" && pwd)/lib.sh"
 	[ -r "$lib" ] || return 0
-	for environnement in test prod; do
+	case ${FIDFH_ENV:-prod} in
+	prod) environnements=(prod) ;;
+	test) environnements=(test prod) ;;
+	*) die "FIDFH_ENV vaut « prod » (défaut) ou « test »" ;;
+	esac
+	for environnement in "${environnements[@]}"; do
 		(
 			export FIDFH_ENV=$environnement
 			set +e
@@ -367,7 +396,12 @@ case "$ACTION" in
 		section_sauvegardes
 		section_parefeu
 		echo
-		echo "== terminé. Secrets : $SECRETS (lis-le puis supprime-le)."
+		if /usr/bin/grep -q '^interface_web_password=' "$SECRETS" 2>/dev/null; then
+			echo "== terminé. Un secret à ranger dans le gestionnaire de mots de passe, puis à détruire :"
+			echo "   shred -u $SECRETS"
+		else
+			echo "== terminé. Aucun secret à lire : $SECRETS n'existe plus (attendu)."
+		fi
 		echo "   Prochaine étape : bash pve.sh pare-feu-confirme (après vérification de ta session)."
 		;;
 	pare-feu)

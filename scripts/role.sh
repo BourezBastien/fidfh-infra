@@ -379,9 +379,14 @@ remettre_magasin() {
 remettre_magasin
 
 # --- 5. Piles ---------------------------------------------------------------------
+# L'adresse d'administration de l'hôte (lue plus haut du pare-feu de l'hôte,
+# pour CrowdSec) va aussi aux install.sh : les piles qui ont une console —
+# Keycloak Public sur le proxy, Keycloak Interne et NetBird sur le VPN — ne la
+# servent qu'à elle et aux pairs du VPN. Elle est vide avant le premier
+# pve.sh : les consoles y sont alors réservées aux seuls pairs du VPN.
 for pile in "${PILES[@]}"; do
 	etape "Installation de la pile $pile (install.sh, dans la VM)"
-	vm_ssh "sh -c 'cd /opt/fidfh/$pile && bash install.sh'"
+	vm_ssh "sh -c 'cd /opt/fidfh/$pile && FIDFH_ADMIN_IP=${admin_ip:-} bash install.sh'"
 done
 
 # Racine de l'autorité locale de cette pile, s'il y en a une : relevée avant
@@ -481,6 +486,18 @@ if [ "${redemarrage:-0}" = 1 ]; then
 		fi
 	done
 fi
+
+# Les fichiers de relais ne vivent que le temps d'une commande. Apportés en
+# étape 4 (.secrets.env) ou écrits par une pile pour les autres
+# (.secrets-export*.env), ils portent des secrets qui ont chacun une autre
+# demeure — le .env de leur pile, et le dossier de l'environnement sur l'hôte.
+# Rapportés et contrôlés, ils sont détruits ici (écrasés, puis retirés) : entre
+# deux commandes, les secrets d'une machine tiennent dans le .env de sa pile,
+# nulle part ailleurs. Une commande arrêtée en chemin les laisse en place :
+# son prochain passage les réécrit.
+vm_ssh "sh -c 'cd /opt/fidfh && find . -maxdepth 1 -name \".secrets*.env\" -type f -exec shred -u {} +'" ||
+	die "les fichiers de relais de secrets n ont pas pu être retirés de la VM (/opt/fidfh/.secrets*.env)"
+echo "  fichiers de relais de secrets retirés de la VM (/opt/fidfh/.secrets*.env)"
 
 etape "Terminé : $NAME ($VMID, $IP) — $(fidfh_apps "$ROLE")"
 for app in $(fidfh_apps "$ROLE"); do

@@ -91,6 +91,14 @@ l'hôte dans `/root/fidfh/secrets/<environnement>/cloudflare.env`, jamais
 certificats par défi DNS-01 (le proxy de la DMZ et le VPN), à aucune autre
 machine.
 
+Sur l'hôte, `/root/fidfh/secrets/<environnement>/` (root seul, 0600) garde ce
+que chaque déploiement redistribue — les secrets partagés, le jeton Cloudflare,
+les magasins de certificats des deux inverseurs —, et rien d'autre : ni
+feuille d'identifiants, ni fiche par machine (remises une fois à la mise en
+service, puis détruites). Dans une machine, les fichiers de relais
+(`.secrets*.env`) n'existent que le temps d'une commande de machine : entre
+deux, les secrets d'une pile tiennent dans son `.env`, et nulle part ailleurs.
+
 En test, le compte `alice` (groupe « formations ») permet d'éprouver la
 connexion sans navigateur.
 
@@ -106,7 +114,7 @@ connexion sans navigateur.
 | `dns/` | enregistrements et réglages de la zone `fidfh.org` (Cloudflare) |
 | `tests/` | ce que la CI vérifie (`tests/README.md`) |
 | `docs/decisions.md` | chaque réglage vérifié, sa source, et ce que le rodage réel a montré |
-| `docs/production.md` | la mise en production : l'ordre, les durées, et les cinq gestes de fin de l'administrateur |
+| `docs/production.md` | la mise en production : l'ordre, les durées, et les quatre gestes de fin de l'administrateur |
 
 ## Vérifier avant de pousser
 
@@ -121,7 +129,10 @@ aussi les images quand leur dossier change.
 production servent `id`, `extranet`, `formations`, `chat`, `visio`, `sfu` et
 `vpn` en `fidfh.org`, et l'interne par le VPN (`intranet`, `suite`,
 `messagerie`, `monitoring`). Les machines de test sont détruites et leurs noms
-retirés de la zone.
+retirés de la zone. L'administration — SSH et console de l'hôte, consoles des
+deux Keycloak, tableau de bord NetBird — n'est ouverte qu'à l'adresse fixe de
+l'administrateur et au VPN ; de l'extérieur, `vpn.fidfh.org` ne répond que sur
+les routes du client NetBird et la porte de connexion du SSO.
 
 Avant la bascule, la batterie complète (`tests/batterie/`, 39 tests —
 `tests/README.md`) a passé deux fois de suite à 39/39, sur machines de test
